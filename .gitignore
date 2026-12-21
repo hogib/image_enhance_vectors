@@ -13,8 +13,8 @@ wheels/
 native/build/
 
 # Generated data and run results (kept outside the repository, or copied in deliberately)
-data/
-runs/
+/data/
+/runs/
 
 # Exported ONNX models are rebuilt by the exporter; their .json sidecars are committed
 models/*.onnx
