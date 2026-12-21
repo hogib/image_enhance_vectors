@@ -44,8 +44,11 @@ class Params:
     window: int = 2              # profiles averaged: 2 * window + 1, one px apart along the edge
     blur: float = 1.2            # sigma of the step model, px
     grid: float = 0.1            # trial positions, px
-    t_min: float = 6.0           # significance of a step (model) or of a gradient peak over the noise; high because
-                                 # ~40 positions are tried per point and neighbouring samples overlap
+    t_min: float = 4.0           # floor of the significance threshold; the threshold itself is calibrated per
+                                 # picture (null_threshold)
+    t_floor: float = 4.0         # internal: the floor, kept while t_min carries the calibrated value
+    null_samples: int = 3000     # random profiles for the calibration
+    null_k: float = 4.0          # threshold = their median + null_k robust standard deviations
     lam: float = 2.0             # bending penalty
     eps: float = 0.02            # pull towards the predicted position (keeps unsupported points defined)
     corner: float = 0.5          # px of second difference at which the bending weight halves
@@ -108,9 +111,9 @@ def _parabola(y: np.ndarray, idx: np.ndarray) -> np.ndarray:
     return np.where((idx >= 1) & (idx <= m - 2), np.clip(off, -0.5, 0.5), 0.0)
 
 
-def measure_model(profiles: np.ndarray, ts: np.ndarray, p: Params) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+def measure_model(profiles: np.ndarray, ts: np.ndarray, p: Params) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     """Offset, its variance and the signed t-statistic of the best step for each profile (variance inf and t 0
-    where no step is significant)."""
+    where no step is significant), and the largest |t| over all trial positions (for calibration)."""
     ms = np.arange(-(p.radius - 1.0), p.radius - 1.0 + 1e-9, p.grid)
     phi = ndtr((ts[:, None] - ms[None, :]) / p.blur)            # (T, M)
     phic = phi - phi.mean(axis=0)
@@ -130,10 +133,10 @@ def measure_model(profiles: np.ndarray, ts: np.ndarray, p: Params) -> tuple[np.n
     dphi = np.exp(-0.5 * ((ts[:, None] - ms[None, :]) / p.blur) ** 2) / (p.blur * np.sqrt(2 * np.pi))
     info = (dphi * dphi).sum(axis=0)[j] * height * height / noise[rows, j]
     var = np.where(found & (info > 0), 1.0 / np.maximum(info, 1e-12), np.inf)
-    return np.where(found, m, 0.0), var, np.where(found, t[rows, j], 0.0)
+    return np.where(found, m, 0.0), var, np.where(found, t[rows, j], 0.0), np.abs(t).max(axis=1)
 
 
-def measure_peak(profiles: np.ndarray, ts: np.ndarray, p: Params, noise: float) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+def measure_peak(profiles: np.ndarray, ts: np.ndarray, p: Params, noise: float) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     """The baseline: nearest gradient peak that stands out of the picture's noise; unit variance. `noise` is the
     picture's noise sigma; a profile's gradient sample has about 0.7 / sqrt(profiles averaged) of it."""
     g = np.gradient(profiles, axis=1)
@@ -144,7 +147,8 @@ def measure_peak(profiles: np.ndarray, ts: np.ndarray, p: Params, noise: float) 
     j = np.where(found, idx, 0)
     m = ts[j] + _parabola(np.abs(g), j) * p.step
     rows = np.arange(len(profiles))
-    return np.where(found, m, 0.0), np.where(found, 1.0, np.inf), np.where(found, z[rows, j], 0.0)
+    return (np.where(found, m, 0.0), np.where(found, 1.0, np.inf), np.where(found, z[rows, j], 0.0),
+            np.where(inner, np.abs(z), 0.0).max(axis=1))
 
 
 def solve_offsets(measured: np.ndarray, weight: np.ndarray, offsets: np.ndarray, p: Params) -> np.ndarray:
@@ -185,14 +189,36 @@ def estimate_noise(luma: np.ndarray) -> float:
     return float(1.4826 * np.median(np.abs(cv2.filter2D(luma, cv2.CV_32F, k))) / 6.0)
 
 
+def null_threshold(luma: np.ndarray, p: Params, measurement: str, noise: float) -> float:
+    """The significance threshold for this picture: what the statistic reaches on profiles that are not edges.
+
+    The t-statistic assumes independent noise; a camera's noise is correlated (blur, JPEG blocks) and the profile
+    samples overlap, so chance steps reach far higher values than the nominal ones. Instead of modelling that, the
+    same statistic is taken at random positions and orientations, which are almost all not on an edge, and the
+    threshold is set above their bulk: median + null_k robust standard deviations (the median and MAD ignore the
+    few samples that do land on edges), and never below t_min."""
+    h, w = luma.shape
+    margin = p.radius + p.window + 2
+    if w <= 2 * margin or h <= 2 * margin:
+        return p.t_min
+    rng = np.random.default_rng(0)
+    xy = np.column_stack([rng.uniform(margin, w - margin, p.null_samples), rng.uniform(margin, h - margin, p.null_samples)])
+    ang = rng.uniform(0, 2 * np.pi, p.null_samples)
+    profiles, ts = sample_profiles(luma, xy, np.column_stack([np.cos(ang), np.sin(ang)]), p)
+    strength = (measure_model(profiles, ts, p) if measurement == "model" else measure_peak(profiles, ts, p, noise))[3]
+    med = float(np.median(strength))
+    mad = 1.4826 * float(np.median(np.abs(strength - med)))
+    return max(p.t_min, med + p.null_k * mad)
+
+
 def _measure(luma: np.ndarray, xy: np.ndarray, normal: np.ndarray, offsets: np.ndarray, p: Params,
              measurement: str, noise: float) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     """Offsets, weights, t and significance at the given positions, one polarity per chain."""
     profiles, ts = sample_profiles(luma, xy, normal, p)
     if measurement == "model":
-        m, var, t = measure_model(profiles, ts, p)
+        m, var, t, _ = measure_model(profiles, ts, p)
     else:
-        m, var, t = measure_peak(profiles, ts, p, noise)
+        m, var, t, _ = measure_peak(profiles, ts, p, noise)
     sig = np.isfinite(var)
     for a, b in zip(offsets[:-1], offsets[1:]):  # the majority's polarity, weighted by |t|; the rest are not this edge
         s = np.sign(t[a:b][sig[a:b]].sum())
@@ -213,10 +239,13 @@ def refine(luma: np.ndarray, chains: Chains, p: Params = Params(), measurement: 
         z = np.zeros(0)
         return Refined([], xy, z, z, z.astype(bool), z, z.astype(bool))
     noise = estimate_noise(luma)
+    p = replace(p, t_floor=p.t_min)
+    p = replace(p, t_min=null_threshold(luma, p, measurement, noise))
     m, w, t, sig = _measure(luma, xy, normal, chains.offsets, p, measurement, noise)
     d = np.clip(solve_offsets(m, w, chains.offsets, p), -p.radius, p.radius)
     total_m = m
     p2 = replace(p, radius=p.radius2)
+    p2 = replace(p2, t_min=null_threshold(luma, replace(p2, t_min=p.t_floor), measurement, noise))
     for _ in range(p.passes - 1):
         m, w, t, sig = _measure(luma, xy + d[:, None] * normal, normal, chains.offsets, p2, measurement, noise)
         d = d + np.clip(solve_offsets(m, w, chains.offsets, p2), -p.radius2, p.radius2)

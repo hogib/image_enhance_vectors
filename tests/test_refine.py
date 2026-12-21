@@ -137,3 +137,35 @@ def test_linear_luma_range():
     bgr[0, 0] = 255
     lum = refine.linear_luma(bgr)
     assert lum[0, 0] == pytest.approx(255, abs=0.01) and lum[1, 1] == 0
+
+
+def camera_noise(seed=0, sigma=4.0):
+    """Flat picture with noise as a camera leaves it: blurred, then JPEG (correlated, with block edges)."""
+    rng = np.random.default_rng(seed)
+    img = 100 + cv2.GaussianBlur(rng.normal(0, sigma * 2.5, (H, W)).astype(np.float32), (0, 0), 1.0)
+    ok, buf = cv2.imencode(".jpg", np.clip(img, 0, 255).astype(np.uint8), [cv2.IMWRITE_JPEG_QUALITY, 80])
+    return cv2.imdecode(buf, cv2.IMREAD_GRAYSCALE).astype(np.float32)
+
+
+@pytest.mark.parametrize("measurement", ["model", "peak"])
+def test_correlated_noise_does_not_pass_as_edges(measurement):
+    flat = camera_noise()
+    ys = np.arange(10, 150, 12.0)
+    fakes = [np.column_stack([np.linspace(20, 220, 101), np.full(101, y + 0.25)]) / 2 for y in ys]
+    ch = vectorize.control_points(fakes, 2)
+    r = refine.refine(flat, ch, refine.Params(radius=3.0), measurement)
+    assert r.kept.mean() < 0.03
+
+
+def test_calibrated_threshold_rises_with_correlated_noise_and_keeps_real_edges():
+    p = refine.Params(radius=3.0)
+    white = np.full((H, W), 100, np.float32) + np.random.default_rng(2).normal(0, 4, (H, W)).astype(np.float32)
+    t_white = refine.null_threshold(white, p, "model", refine.estimate_noise(white))
+    t_cam = refine.null_threshold(camera_noise(), p, "model", 1.0)
+    assert t_cam > t_white >= p.t_min
+    shape, c, n = half_plane(120.37, 17.0)
+    img = render(shape, lo=60, hi=90) + (camera_noise(3) - 100)
+    r = refine.refine(img, coarse(render(shape), 2), p)
+    pts = np.concatenate(r.polylines)
+    pts = pts[(pts[:, 1] > 15) & (pts[:, 1] < H - 15)]
+    assert len(pts) > 40 and np.sqrt(np.mean(((pts - c) @ n) ** 2)) < 0.35
