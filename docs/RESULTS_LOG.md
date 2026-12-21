@@ -57,4 +57,29 @@ when the tree was dirty, `uncommitted.patch`. Entries are drafted by Claude (Opu
 - `uv run image-enhance-vectors score --set data/synth-dev --out runs/2026-12-21-m1-canny-grid2 --workers 6`, from
   `3534e08` plus `uncommitted.patch` (sigma grid extended to {0 (none), 0.5, 0.7, 1.0, 1.4, 2.0}; sigma 0 is a
   floor, not flagged as a grid edge).
-- Results: pending.
+  The code of that run is identical to `448ff55`. 200 scenes, ~25 min (6 workers, `nice -n 19`); finished
+  14:35 UTC.
+- **No best setting is on a grid edge.** Full-resolution arms are unchanged from the first run (they did not choose
+  the new sigmas; the identical numbers also confirm the run is deterministic). F at the best setting per arm:
+
+  | Input | d | A (full res) | C, 1/2 | C, 1/4 |
+  |---|---|---|---|---|
+  | degraded | 1 | 0.835 | 0.668 | 0.549 |
+  | degraded | 2 | 0.923 | 0.791 | 0.695 |
+  | eeye | 1 | 0.814 | 0.670 | 0.569 |
+  | eeye | 2 | 0.937 | 0.797 | 0.715 |
+
+  The low-resolution arms now choose sigma 0 or 0.5 (INTER_AREA downscaling already smooths); F rose by at most
+  0.014.
+- **This is the baseline M2 has to beat:** a plain downscale loses 0.15–0.17 F at 1/2 and 0.27–0.29 at 1/4 at
+  d = 1, and 0.13–0.14 and 0.22–0.23 at d = 2 (against the same input at full resolution).
+- **eeye's correction:** best at d = 2 (0.937 against 0.923 at full resolution); slightly worse at d = 1 (0.814
+  against 0.835), with precision 0.733: the amplified noise.
+- **Cables (H3), d = 2, at each arm's best step setting:**
+  - 1/2: with less smoothing, thin cables now mostly survive: 1 px 0.74–0.87, 2 px 0.93–0.94 (full resolution:
+    0.80–0.88 and 0.92–0.96).
+  - 1/4: they do not. 0.5–2 px cables 4–16 %, 3 px 38–46 %, 4 px 66–73 %. At d = 1 on the eeye input every width is
+    at most 3 %.
+  - So at 1/4 a cable is lost before any refinement can act: refinement (M2) can only move edges the coarse pass
+    found. If thin structures matter to the pilot, s = 2 is the realistic factor, or 1/4 needs a detector that keeps
+    sub-pixel ridges.
