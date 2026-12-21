@@ -126,3 +126,72 @@ when the tree was dirty, `uncommitted.patch`. Entries are drafted by Claude (Opu
   mode, where it lowered F at d = 1. Not separated yet: the smoothing over time, the video set's own scenes, or both.
 - Cables: 7–8 per nominal width over the 20 clips, so per-width recall on video is noisy and not read here (it is in
   `summary.md`). The stills (M1) are the cable reference for now.
+
+## 2026-12-21: scorer corrected; M1 and the video baseline rerun (these supersede the numbers above)
+
+- **Why:** the F-measure had an angle-dependent ceiling (docs/PLAN.md, section 10, point 1): truth was every pixel
+  an edge touches, output is thin; a perfect detection of a straight edge at 15° scored recall 0.82. Output and
+  truth are now thinned to minimal 8-connected lines before matching (`5d8c307`).
+- `runs/2026-12-21-thin-reruns.sh`: `score` into `runs/2026-12-21-m1-canny-thin` (from `91c4d65` plus the patch
+  that became `5d8c307`; ~60 min), then `score-video` with that run's `best.csv` into
+  `runs/2026-12-21-m0b-video-baseline-thin` (from `de60875` plus a patch that only adds `score-refine`, now
+  `fd31d72`; ~23 min). Same sets, same grids. No best setting on a grid edge.
+- **Stills (200 scenes), F at the best setting per arm; old scorer in brackets:**
+
+  | Input | d | A (full res) | C, 1/2 | C, 1/4 |
+  |---|---|---|---|---|
+  | degraded | 1 | 0.860 (0.835) | 0.753 (0.668) | 0.571 (0.549) |
+  | degraded | 2 | 0.955 (0.923) | 0.912 (0.791) | 0.706 (0.695) |
+  | eeye | 1 | 0.832 (0.814) | 0.753 (0.670) | 0.602 (0.569) |
+  | eeye | 2 | 0.965 (0.937) | 0.920 (0.797) | 0.739 (0.715) |
+
+- **Video (20 clips), pooled F; flicker; blink at d = 1:**
+
+  | Input | d | A (full res) | C, 1/2 | C, 1/4 |
+  |---|---|---|---|---|
+  | degraded | 1 | 0.882 | 0.807 | 0.612 |
+  | degraded | 2 | 0.972 | 0.944 | 0.773 |
+  | eeye | 1 | 0.901 | 0.812 | 0.616 |
+  | eeye | 2 | 0.985 | 0.942 | 0.758 |
+  | flicker (either input) | | 0.05–0.06 | 0.17–0.18 | 0.41–0.42 |
+  | blink, d = 1 | | 0.03–0.05 | 0.11–0.12 | 0.21–0.23 |
+
+- **What changed in the reading:**
+  - The loss from downscaling to 1/2 was overstated, most at d = 2: now 0.04–0.05 F on stills (was 0.13–0.14); at
+    d = 1 it is 0.08–0.11 (was 0.15–0.17). At 1/4 it is still large: 0.23–0.29 at d = 1, 0.23–0.25 at d = 2.
+  - Rankings stand: A > C 1/2 > C 1/4 everywhere; eeye's correction best at d = 2 and, on stills, slightly worse
+    at d = 1 (precision 0.735).
+  - Flicker and blink do not go through the matching and are unchanged: low-resolution maps flicker 3–8 times more
+    than full resolution. That, and position at d = 1, is what refinement has to fix; at d = 2 and 1/2 there is
+    little left to gain.
+  - Full-resolution Canny on synthetic video is at F 0.985 (d = 2): the scenes are too easy to separate detectors
+    (section 10, point 6).
+
+## 2026-12-21: M2a, arm E on the dev stills (vectorize and refine)
+
+- `uv run image-enhance-vectors score-refine --set data/synth-dev --out runs/2026-12-21-m2a-refine --workers 6`,
+  commit `fd31d72`, clean tree; 200 scenes, 29 min. Canny at 1/s on the degraded or eeye frame; refinement on the
+  raw frame's linear luma, default parameters, band s + 1 px; sweep sigma {0, 0.5, 1} × low {40 … 160} × measurement.
+- **Not final: the grid is too narrow.** Every best setting is on an edge: sigma 1.0 (the largest) on the eeye
+  input, low 40 (the smallest) on the degraded input. To be rerun with sigma up to 2 and low down to 14.
+- F at the best setting, eeye input, model fit, with 95 % intervals over scenes; A and C from the corrected M1 run:
+
+  | d | A (full res) | C, 1/2 | **E, 1/2** | C, 1/4 | **E, 1/4** | E, full res |
+  |---|---|---|---|---|---|---|
+  | 1 | 0.832 | 0.753 | **0.904** (0.891–0.917) | 0.602 | **0.894** (0.883–0.904) | 0.855 (0.839–0.870) |
+  | 2 | 0.965 | 0.920 | 0.948 (0.940–0.955) | 0.739 | 0.922 (0.914–0.930) | 0.893 (0.881–0.904) |
+
+- **H1 holds.** Refinement recovers the downscaling loss and more at d = 1: from 1/4, F 0.60 → 0.89; from 1/2,
+  0.75 → 0.90, above full-resolution Canny (0.83), whose precision at d = 1 is 0.735 against E's 0.87–0.89. At
+  d = 2, E at 1/2 (0.948) is above C (0.920) and below A (0.965); E at 1/4 is 0.922.
+- **Model fit beats the peak baseline** on F in every eeye arm (1/2, d = 1: 0.904 against 0.869, intervals apart)
+  and on localization (0.26 against 0.30 px RMS).
+- **Problems seen:**
+  - *Thin cables are removed by the step model.* Cable recall at 1/2, d = 2, model fit: 1 px 0.34, 2 px 0.48 (C at
+    1/2: 0.68 and 0.86); the peak variant keeps more (0.60, 0.72). A thin line is two opposite steps, not a step; the
+    polarity rule and the step fit reject it. Needs the ridge model (docs/PLAN.md, section 10, point 4).
+  - *Localization is 0.26 px RMS*, barely under what pixel quantization alone gives (0.29), although clean
+    constructed edges are placed within 0.025 px. Not understood yet (noise, corners, wrong matches within the
+    2 px gate, texture): to be broken down by contrast and with a robust statistic.
+  - *Vectors on full-resolution Canny score below vectors on 1/2* (0.855 against 0.904 at d = 1), with sigma on the
+    grid edge: to be read after the wider grid.
