@@ -4,6 +4,7 @@
   image-enhance-vectors score ...         arms A and C on a synthetic set (score.py)
   image-enhance-vectors synth-video ...   synthetic video clips with per-frame truth (synth_video.py)
   image-enhance-vectors score-video ...   arms at fixed settings on synthetic video (score_video.py)
+  image-enhance-vectors score-refine ...  arm E on a synthetic set: vectorize and refine (score_refine.py)
 
 Every command writes into OUT.tmp, with provenance.json and a run.log to tail -f, and renames it to OUT with a DONE
 file at the end. It exits nonzero if it produced nothing.
@@ -17,7 +18,7 @@ import time
 from concurrent.futures import ProcessPoolExecutor, as_completed
 from pathlib import Path
 
-from . import correct, runinfo, score, score_video, synth, synth_video
+from . import correct, refine, runinfo, score, score_refine, score_video, synth, synth_video
 from .frames import sha256_file
 
 
@@ -261,6 +262,75 @@ def cmd_score_video(args: argparse.Namespace, argv: list[str]) -> int:
     return 0
 
 
+def cmd_score_refine(args: argparse.Namespace, argv: list[str]) -> int:
+    try:
+        names = score.list_scenes(args.set)
+    except FileNotFoundError as e:
+        print(e, file=sys.stderr)
+        return 2
+    if args.limit:
+        names = names[: args.limit]
+    grid = score_refine.Grid(scales=args.scales, sigmas=args.sigmas, lows=args.lows, measurements=args.measurements,
+                             refine_on=args.refine_on, tolerances=args.tolerances)
+    bad = [i for i in args.inputs if i not in score.INPUTS] + [m for m in grid.measurements if m not in ("model", "peak")] \
+        + [r for r in grid.refine_on if r not in ("raw", "input")]
+    if bad:
+        print(f"unknown value(s): {', '.join(bad)}", file=sys.stderr)
+        return 2
+    try:
+        tmp = runinfo.start(args.out)
+    except FileExistsError as e:
+        print(e, file=sys.stderr)
+        return 2
+    params = {"set": str(args.set), "scenes": len(names), "inputs": list(args.inputs), "scales": list(grid.scales),
+              "sigmas": list(grid.sigmas), "lows": list(grid.lows), "high_over_low": 2,
+              "measurements": list(grid.measurements), "refine_on": list(grid.refine_on),
+              "tolerances_px": list(grid.tolerances), "min_contrast": args.min_contrast, "border_px": args.border,
+              "workers": args.workers, "refine_params": {**refine.Params().__dict__, "radius": "scale + 1"},
+              "control_point_spacing_px": 2.0, "bootstrap": "2000 resamples of scenes, seed 0"}
+    inputs = [{"path": str(args.set / "provenance.json"), "sha256": sha256_file(args.set / "provenance.json")}]
+    for n in names:
+        for suffix in (".png", "_truth.npz"):
+            p = args.set / f"{n}{suffix}"
+            inputs.append({"path": str(p), "sha256": sha256_file(p)})
+    if "eeye" in args.inputs:
+        inputs.append({"path": str(correct.DEFAULT_EE_VIS), "sha256": sha256_file(correct.DEFAULT_EE_VIS)})
+    prov = runinfo.provenance(argv, params, inputs)
+    runinfo.write_provenance(tmp, prov)
+    log = runinfo.Log(tmp / "run.log")
+    n_settings = (len(args.inputs) * len(grid.scales) * len(grid.sigmas) * len(grid.lows) * len(grid.measurements)
+                  * len(grid.refine_on))
+    log(f"score-refine: {len(names)} scenes from {args.set}, {n_settings} settings x {len(grid.tolerances)} "
+        f"tolerances each, {args.workers} workers, into {tmp}")
+    job = functools.partial(score_refine.score_scene, args.set, inputs=tuple(args.inputs), grid=grid,
+                            min_contrast=args.min_contrast, border=args.border)
+    rows: list[dict] = []
+    t0 = time.monotonic()
+    done = 0
+    with ProcessPoolExecutor(max_workers=args.workers) as pool:
+        futures = {pool.submit(job, n): n for n in names}
+        for fut in as_completed(futures):
+            rows.extend(fut.result())
+            done += 1
+            elapsed = time.monotonic() - t0
+            log(f"scene {done}/{len(names)} {futures[fut]}; elapsed {runinfo.fmt_s(elapsed)}, "
+                f"ETA {runinfo.fmt_s(elapsed / done * (len(names) - done))}")
+    if not rows:
+        log("score-refine: nothing produced")
+        return 1
+    rows.sort(key=lambda r: (r["scene"], *(r[k] for k in score_refine.KEY_FIELDS)))
+    agg = score_refine.aggregate(rows)
+    top = score_refine.best(agg, rows, grid)
+    score.write_csv(tmp / "per_image.csv", rows)
+    score.write_csv(tmp / "settings.csv", agg)
+    score.write_csv(tmp / "best.csv", top)
+    (tmp / "best.md").write_text(score_refine.best_markdown(top))
+    log("best setting per arm, over the whole set:\n" + score_refine.best_markdown(top))
+    prov["n_rows"] = len(rows)
+    runinfo.finish(tmp, args.out, prov, log)
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     argv = sys.argv[1:] if argv is None else argv
     ap = argparse.ArgumentParser(prog="image-enhance-vectors")
@@ -309,10 +379,29 @@ def main(argv: list[str] | None = None) -> int:
     sv.add_argument("--workers", type=int, default=4)
     sv.add_argument("--limit", type=int, default=0, help="score only the first N clips (0: all)")
 
+    rg = score_refine.Grid()
+    e = sub.add_parser("score-refine", help="arm E on a synthetic set: Canny at 1/s, vectorized and refined")
+    e.add_argument("--set", type=Path, required=True, help="a finished synthetic set (from synth)")
+    e.add_argument("--out", type=Path, required=True, help="output folder (new or empty)")
+    e.add_argument("--inputs", type=lambda t: tuple(t.split(",")), default=score.INPUTS)
+    e.add_argument("--scales", type=_ints, default=rg.scales)
+    e.add_argument("--sigmas", type=_floats, default=rg.sigmas)
+    e.add_argument("--lows", type=_floats, default=rg.lows)
+    e.add_argument("--measurements", type=lambda t: tuple(t.split(",")), default=rg.measurements)
+    e.add_argument("--refine-on", type=lambda t: tuple(t.split(",")), default=rg.refine_on,
+                   help="raw (the camera frame's linear luma) and/or input (the detection input's)")
+    e.add_argument("--tolerances", type=_floats, default=rg.tolerances)
+    e.add_argument("--min-contrast", type=float, default=8.0)
+    e.add_argument("--border", type=float, default=4.0)
+    e.add_argument("--workers", type=int, default=4)
+    e.add_argument("--limit", type=int, default=0, help="score only the first N scenes (0: all)")
+
     args = ap.parse_args(argv)
     full_argv = ["image-enhance-vectors", *argv]
     if args.cmd == "synth":
         return cmd_synth(args, full_argv)
+    if args.cmd == "score-refine":
+        return cmd_score_refine(args, full_argv)
     if args.cmd == "synth-video":
         return cmd_synth_video(args, full_argv)
     if args.cmd == "score-video":

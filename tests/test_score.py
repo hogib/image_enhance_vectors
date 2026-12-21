@@ -138,3 +138,34 @@ def test_sigma_zero_is_no_smoothing_and_not_a_grid_edge(tiny_set):
     agg_half = score.aggregate([{**base, "sigma": 0.5, "low": 40, "matched": 9, "n_pred": 10},
                                 {**base, "sigma": 1.0, "low": 40, "matched": 5, "n_pred": 10}])
     assert score.best(agg_half, score.Grid(sigmas=(0.5, 1.0), lows=(20, 40, 80)))[0]["grid_edge"] == "sigma"
+
+
+@needs_ee_vis
+def test_cli_score_refine_end_to_end(tiny_set, tmp_path):
+    out = tmp_path / "e"
+    assert cli.main(["score-refine", "--set", str(tiny_set), "--out", str(out), "--scales", "1,2", "--sigmas", "0",
+                     "--lows", "40,80", "--refine-on", "raw,input", "--workers", "2"]) == 0
+    assert (out / "DONE").exists()
+    with open(out / "per_image.csv") as f:
+        rows = list(csv.DictReader(f))
+    # scenes, inputs, scales, sigmas, lows, measurements, refine targets, tolerances
+    assert len(rows) == 2 * 2 * 2 * 1 * 2 * 2 * 2 * 2
+    with open(out / "best.csv") as f:
+        top = list(csv.DictReader(f))
+    assert len(top) == 2 * 2 * 2 * 2 * 2  # inputs, refine targets, scales, measurements, tolerances
+    for r in top:
+        assert 0 <= float(r["f_lo"]) <= float(r["f"]) <= float(r["f_hi"]) <= 1
+
+
+def test_bootstrap_interval_brackets_the_pooled_f():
+    from image_enhance_vectors import score_refine
+    rng = np.random.default_rng(0)
+    truth = rng.integers(500, 2000, 50)
+    matched = (truth * rng.uniform(0.6, 0.95, 50)).astype(int)
+    pred = (matched / rng.uniform(0.7, 0.99, 50)).astype(int)
+    counts = np.column_stack([matched, pred, truth])
+    lo, hi = score_refine.bootstrap_f(counts)
+    c = metrics.Counts(int(matched.sum()), int(pred.sum()), int(truth.sum()))
+    assert lo < c.f < hi and hi - lo < 0.1
+    same = np.tile([[80, 100, 100]], (20, 1))
+    assert score_refine.bootstrap_f(same) == pytest.approx((c2 := metrics.Counts(80, 100, 100).f, c2))
