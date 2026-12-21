@@ -1,0 +1,248 @@
+"""Step 5 of the pipeline: control points from a low-resolution edge map, placed on the full-resolution edge
+(docs/PLAN.md, section 5, "Refine", revised 2026-12-21).
+
+For every control point, the luma profile across the edge is read from the full-resolution picture (a few
+neighbouring profiles averaged), and the edge's offset along the normal is measured from it in one of two ways:
+
+- "model" (the candidate): a blurred step a + b Phi((t - m) / sigma) is fitted by least squares for every trial
+  position m on a fine grid; a and b are linear, so each trial is a projection, and all points and trials are two
+  matrix products. This gives the offset, the step's t-statistic (its height over its standard error), and the
+  offset's variance (Cramer-Rao). Among the significant local maxima of |t|, the one nearest the predicted position
+  is taken, so a neighbouring edge or the far side of a cable does not capture the point.
+- "peak" (the baseline): the largest local maximum of the profile's gradient nearest the predicted position, if it
+  stands out of the profile's own noise, with a parabola for the sub-pixel part; unit weight.
+
+Then one penalised least-squares problem for all chains: offsets d minimise
+    sum w_i (d_i - m_i)^2 + eps sum d_i^2 + lam sum rho_j (d_{j-1} - 2 d_j + d_{j+1})^2
+with w = 1 / variance (scaled), second differences within each chain only, and rho a robust weight so that a real
+corner is not rounded (IRLS). One sparse solve. Points with no significant measurement have w = 0 and are carried by
+their neighbours; chains, and runs within chains, without support are dropped: a false edge from the coarse pass
+finds no step at full resolution.
+
+Only the offset along the normal is estimated. Along the edge, position is not observable locally.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass, replace
+
+import cv2
+import numpy as np
+from scipy import sparse
+from scipy.ndimage import map_coordinates
+from scipy.sparse.linalg import spsolve
+from scipy.special import ndtr
+
+from .vectorize import Chains
+
+
+@dataclass(frozen=True)
+class Params:
+    radius: float = 3.0          # first pass: search band, px each side of the coarse position (about s + 1)
+    radius2: float = 2.0         # later passes: band centred on the previous result
+    passes: int = 3
+    step: float = 0.5            # sampling step along the normal, px
+    window: int = 2              # profiles averaged: 2 * window + 1, one px apart along the edge
+    blur: float = 1.2            # sigma of the step model, px
+    grid: float = 0.1            # trial positions, px
+    t_min: float = 6.0           # significance of a step (model) or of a gradient peak over the noise; high because
+                                 # ~40 positions are tried per point and neighbouring samples overlap
+    lam: float = 2.0             # bending penalty
+    eps: float = 0.02            # pull towards the predicted position (keeps unsupported points defined)
+    corner: float = 0.5          # px of second difference at which the bending weight halves
+    irls: int = 2
+    support_gap: int = 2         # a point is supported if a significant one is within this many points
+    min_points: int = 3          # shortest polyline kept
+    min_support: float = 0.5     # share of a polyline's points that must be significant
+
+
+@dataclass
+class Refined:
+    polylines: list[np.ndarray]  # each (n, 2), full-res sub-pixel
+    xy: np.ndarray               # (N, 2) all control points after refinement
+    offset: np.ndarray           # (N,) solved offset along the normal
+    measured: np.ndarray         # (N,) measured offset (0 where not significant)
+    significant: np.ndarray      # (N,) bool
+    tstat: np.ndarray            # (N,) signed; sign is the step's polarity along the normal
+    kept: np.ndarray             # (N,) bool: in an output polyline
+
+
+def linear_luma(bgr: np.ndarray) -> np.ndarray:
+    """BT.601-weighted luma of the linearised picture, float32 in [0, 255]. Refinement reads linear light: a
+    gamma-encoded step is bent towards one side, which biases a symmetric model."""
+    lut = np.arange(256, dtype=np.float64) / 255
+    lut = np.where(lut <= 0.04045, lut / 12.92, ((lut + 0.055) / 1.055) ** 2.4).astype(np.float32) * 255
+    lin = lut[bgr]
+    return 0.114 * lin[..., 0] + 0.587 * lin[..., 1] + 0.299 * lin[..., 2]
+
+
+def sample_profiles(luma: np.ndarray, xy: np.ndarray, normal: np.ndarray, p: Params) -> tuple[np.ndarray, np.ndarray]:
+    """(N, T) profiles across the edge at each control point, averaged over the window along it; and t (T,)."""
+    ts = np.arange(-p.radius, p.radius + 1e-9, p.step)
+    us = np.arange(-p.window, p.window + 1, dtype=np.float64)
+    tangent = np.column_stack([normal[:, 1], -normal[:, 0]])
+    pts = (xy[:, None, None, :] + us[None, :, None, None] * tangent[:, None, None, :]
+           + ts[None, None, :, None] * normal[:, None, None, :])
+    vals = map_coordinates(luma, [pts[..., 1].ravel() - 0.5, pts[..., 0].ravel() - 0.5], order=1, mode="nearest")
+    return vals.reshape(len(xy), len(us), len(ts)).mean(axis=1), ts
+
+
+def _nearest_peak(strength: np.ndarray, ok: np.ndarray, centre: int) -> np.ndarray:
+    """Per row, the index of the local maximum of `strength` with `ok`, nearest to `centre`; -1 if none."""
+    n, m = strength.shape
+    left = np.concatenate([np.full((n, 1), -np.inf), strength[:, :-1]], axis=1)
+    right = np.concatenate([strength[:, 1:], np.full((n, 1), -np.inf)], axis=1)
+    peak = ok & (strength >= left) & (strength > right)
+    dist = np.where(peak, np.abs(np.arange(m) - centre)[None, :], m + 1)
+    idx = dist.argmin(axis=1)
+    return np.where(peak[np.arange(n), idx], idx, -1)
+
+
+def _parabola(y: np.ndarray, idx: np.ndarray) -> np.ndarray:
+    """Sub-sample offset of the extremum of each row's y around idx (0 at the borders)."""
+    n, m = y.shape
+    i = np.clip(idx, 1, m - 2)
+    rows = np.arange(n)
+    a, b, c = y[rows, i - 1], y[rows, i], y[rows, i + 1]
+    den = a - 2 * b + c
+    off = np.where(np.abs(den) > 1e-12, 0.5 * (a - c) / np.where(den == 0, 1, den), 0.0)
+    return np.where((idx >= 1) & (idx <= m - 2), np.clip(off, -0.5, 0.5), 0.0)
+
+
+def measure_model(profiles: np.ndarray, ts: np.ndarray, p: Params) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Offset, its variance and the signed t-statistic of the best step for each profile (variance inf and t 0
+    where no step is significant)."""
+    ms = np.arange(-(p.radius - 1.0), p.radius - 1.0 + 1e-9, p.grid)
+    phi = ndtr((ts[:, None] - ms[None, :]) / p.blur)            # (T, M)
+    phic = phi - phi.mean(axis=0)
+    norm = np.linalg.norm(phic, axis=0)
+    q = phic / norm
+    yc = profiles - profiles.mean(axis=1, keepdims=True)
+    proj = yc @ q                                                # (N, M): step height times norm
+    sse = np.maximum((yc * yc).sum(axis=1, keepdims=True) - proj * proj, 1e-12)
+    noise = sse / (len(ts) - 3)
+    t = proj / np.sqrt(noise)
+    idx = _nearest_peak(np.abs(t), np.abs(t) >= p.t_min, len(ms) // 2)
+    found = idx >= 0
+    j = np.where(found, idx, 0)
+    rows = np.arange(len(profiles))
+    m = ms[j] + _parabola(np.abs(t), j) * p.grid
+    height = proj[rows, j] / norm[j]
+    dphi = np.exp(-0.5 * ((ts[:, None] - ms[None, :]) / p.blur) ** 2) / (p.blur * np.sqrt(2 * np.pi))
+    info = (dphi * dphi).sum(axis=0)[j] * height * height / noise[rows, j]
+    var = np.where(found & (info > 0), 1.0 / np.maximum(info, 1e-12), np.inf)
+    return np.where(found, m, 0.0), var, np.where(found, t[rows, j], 0.0)
+
+
+def measure_peak(profiles: np.ndarray, ts: np.ndarray, p: Params, noise: float) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """The baseline: nearest gradient peak that stands out of the picture's noise; unit variance. `noise` is the
+    picture's noise sigma; a profile's gradient sample has about 0.7 / sqrt(profiles averaged) of it."""
+    g = np.gradient(profiles, axis=1)
+    z = g / (0.7 * noise / np.sqrt(2 * p.window + 1) + 0.05)
+    inner = (np.abs(ts) <= p.radius - 1.0)[None, :]
+    idx = _nearest_peak(np.abs(z), (np.abs(z) >= p.t_min) & inner, len(ts) // 2)
+    found = idx >= 0
+    j = np.where(found, idx, 0)
+    m = ts[j] + _parabola(np.abs(g), j) * p.step
+    rows = np.arange(len(profiles))
+    return np.where(found, m, 0.0), np.where(found, 1.0, np.inf), np.where(found, z[rows, j], 0.0)
+
+
+def solve_offsets(measured: np.ndarray, weight: np.ndarray, offsets: np.ndarray, p: Params) -> np.ndarray:
+    """The penalised least-squares offsets for all chains at once."""
+    n = len(measured)
+    if n == 0:
+        return measured
+    rows, cols, vals = [], [], []
+    r = 0
+    for a, b in zip(offsets[:-1], offsets[1:]):
+        k = b - a
+        if k < 3:
+            continue
+        i = np.arange(a + 1, b - 1)
+        rr = r + np.arange(k - 2)
+        rows += [rr, rr, rr]
+        cols += [i - 1, i, i + 1]
+        vals += [np.ones(k - 2), -2 * np.ones(k - 2), np.ones(k - 2)]
+        r += k - 2
+    w = sparse.diags(weight + p.eps)
+    rhs = weight * measured
+    if r == 0:
+        return rhs / (weight + p.eps)
+    d2 = sparse.csr_matrix((np.concatenate(vals), (np.concatenate(rows), np.concatenate(cols))), shape=(r, n))
+    rho = np.ones(r)
+    d = rhs / (weight + p.eps)
+    for _ in range(max(1, p.irls + 1)):
+        a_mat = (w + p.lam * (d2.T @ sparse.diags(rho) @ d2)).tocsc()
+        d = spsolve(a_mat, rhs)
+        rho = 1.0 / (1.0 + (d2 @ d / p.corner) ** 2)
+    return d
+
+
+def estimate_noise(luma: np.ndarray) -> float:
+    """The picture's noise standard deviation, from the median absolute response of a Laplacian-difference mask
+    (insensitive to edges and smooth shading)."""
+    k = np.array([[1, -2, 1], [-2, 4, -2], [1, -2, 1]], np.float32)
+    return float(1.4826 * np.median(np.abs(cv2.filter2D(luma, cv2.CV_32F, k))) / 6.0)
+
+
+def _measure(luma: np.ndarray, xy: np.ndarray, normal: np.ndarray, offsets: np.ndarray, p: Params,
+             measurement: str, noise: float) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """Offsets, weights, t and significance at the given positions, one polarity per chain."""
+    profiles, ts = sample_profiles(luma, xy, normal, p)
+    if measurement == "model":
+        m, var, t = measure_model(profiles, ts, p)
+    else:
+        m, var, t = measure_peak(profiles, ts, p, noise)
+    sig = np.isfinite(var)
+    for a, b in zip(offsets[:-1], offsets[1:]):  # the majority's polarity, weighted by |t|; the rest are not this edge
+        s = np.sign(t[a:b][sig[a:b]].sum())
+        sig[a:b] &= np.sign(t[a:b]) == s
+    m = np.where(sig, m, 0.0)
+    w = np.where(sig, 1.0 / np.where(sig, var, 1.0), 0.0)
+    if sig.any():
+        w = np.minimum(w / np.median(w[sig]), 10.0)
+    return m, w, t, sig
+
+
+def refine(luma: np.ndarray, chains: Chains, p: Params = Params(), measurement: str = "model") -> Refined:
+    """Several passes: the first searches the whole band around the coarse chain; each later one measures again in a
+    narrow band centred on the previous result, so the window becomes symmetric about the edge (a window centred off the
+    edge biases the fit by a few hundredths of a pixel) and a neighbouring edge is out of it."""
+    xy, normal = chains.xy, chains.normal
+    if not len(xy):
+        z = np.zeros(0)
+        return Refined([], xy, z, z, z.astype(bool), z, z.astype(bool))
+    noise = estimate_noise(luma)
+    m, w, t, sig = _measure(luma, xy, normal, chains.offsets, p, measurement, noise)
+    d = np.clip(solve_offsets(m, w, chains.offsets, p), -p.radius, p.radius)
+    total_m = m
+    p2 = replace(p, radius=p.radius2)
+    for _ in range(p.passes - 1):
+        m, w, t, sig = _measure(luma, xy + d[:, None] * normal, normal, chains.offsets, p2, measurement, noise)
+        d = d + np.clip(solve_offsets(m, w, chains.offsets, p2), -p.radius2, p.radius2)
+        total_m = total_m + m
+    out = xy + d[:, None] * normal
+    kept = np.zeros(len(xy), bool)
+    polylines = []
+    for a, b in zip(chains.offsets[:-1], chains.offsets[1:]):
+        s = sig[a:b]
+        if not s.any():
+            continue
+        near = np.convolve(s.astype(float), np.ones(2 * p.support_gap + 1), mode="same") > 0
+        edges = np.flatnonzero(np.diff(np.concatenate([[0], near.astype(int), [0]])))
+        for i0, i1 in zip(edges[0::2], edges[1::2]):
+            # a run needs length and most of its points measured: scattered chance hits are not an edge
+            if i1 - i0 >= p.min_points and s[i0:i1].mean() >= p.min_support:
+                kept[a + i0:a + i1] = True
+                polylines.append(out[a + i0:a + i1])
+    return Refined(polylines, out, d, total_m, sig, t, kept)
+
+
+def rasterize(polylines: list[np.ndarray], width: int, height: int) -> np.ndarray:
+    """The polylines as one-pixel lines (bool mask), for scoring against the same matching as raster arms."""
+    mask = np.zeros((height, width), np.uint8)
+    shift = 4
+    for pl in polylines:
+        pts = np.round((pl - 0.5) * (1 << shift)).astype(np.int32).reshape(-1, 1, 2)
+        cv2.polylines(mask, [pts], False, 1, 1, cv2.LINE_8, shift)
+    return mask > 0
