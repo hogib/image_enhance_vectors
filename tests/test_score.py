@@ -125,3 +125,16 @@ def test_cli_score_end_to_end(tiny_set, tmp_path):
 def test_cli_score_refuses_unfinished_set(tmp_path):
     (tmp_path / "set").mkdir()
     assert cli.main(["score", "--set", str(tmp_path / "set"), "--out", str(tmp_path / "o")]) == 2
+
+
+def test_sigma_zero_is_no_smoothing_and_not_a_grid_edge(tiny_set):
+    grid = score.Grid(scales=(1,), sigmas=(0.0, 1.0), lows=(20, 80), tolerances=(1.0,))
+    rows = score.score_scene(tiny_set, "s0000000", ("degraded",), grid, 8.0, 4.0)
+    assert {r["sigma"] for r in rows} == {0.0, 1.0}
+    base = {"input": "degraded", "arm": "A", "scale": 1, "d": 1.0, "scene": "a", "n_truth": 10}
+    agg = score.aggregate([{**base, "sigma": 0.0, "low": 40, "matched": 9, "n_pred": 10},
+                           {**base, "sigma": 1.0, "low": 40, "matched": 5, "n_pred": 10}])
+    assert score.best(agg, score.Grid(sigmas=(0.0, 1.0), lows=(20, 40, 80)))[0]["grid_edge"] == ""
+    agg_half = score.aggregate([{**base, "sigma": 0.5, "low": 40, "matched": 9, "n_pred": 10},
+                                {**base, "sigma": 1.0, "low": 40, "matched": 5, "n_pred": 10}])
+    assert score.best(agg_half, score.Grid(sigmas=(0.5, 1.0), lows=(20, 40, 80)))[0]["grid_edge"] == "sigma"

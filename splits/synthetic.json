@@ -1,0 +1,29 @@
+{
+ "dataset": "synthetic scenes with exact edge truth (src/image_enhance_vectors/synth.py)",
+ "decided": "2026-12-21",
+ "decided_by": "H. Oğuz Bolat",
+ "drafted_by": "Claude (Opus 5.5), from metadata only; record this for an AI disclosure",
+ "rule": "Seed ranges are disjoint; test seeds are not generated until the freeze.",
+ "stills": {
+  "dev_seeds": [
+   0,
+   999999
+  ],
+  "test_seeds": [
+   1000000,
+   1999999
+  ],
+  "role": "component tests (M1, M2)"
+ },
+ "video": {
+  "dev_seeds": [
+   2000000,
+   2999999
+  ],
+  "test_seeds": [
+   3000000,
+   3999999
+  ],
+  "role": "headline numbers: accuracy and temporal stability against exact truth (generator M0b, not written yet)"
+ }
+}

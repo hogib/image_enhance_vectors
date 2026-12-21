@@ -6,8 +6,11 @@ before it is used or cited.
 
 ## 1. The idea
 
-An ROV pilot gets the enhanced picture with crisp edges drawn over it, at full resolution, within electric-eye's
-frame budget on a Raspberry Pi 4 (33 ms at 30 fps for everything, 1280×720).
+An ROV pilot gets the enhanced picture with crisp edges drawn over it, at full resolution, **in real time on
+video**: every frame, in order, within electric-eye's frame budget on a Raspberry Pi 4 (33 ms at 30 fps for
+everything at 1280×720; the frame period of each source otherwise: 50 ms at 20 fps, 67 ms at 15 fps). Real-time
+video is the main focus (decided 2026-12-21): the headline results are per-frame latency, stability of the overlay
+over time, and accuracy on video; stills are for testing components.
 
 ```
 raw ─► eeye correction (full res) ─┬─► downscale ─► CNN edges ─► vectors ─► LS refinement ─► overlay ─► pilot
@@ -16,7 +19,8 @@ raw ─► eeye correction (full res) ─┬─► downscale ─► CNN edges �
 ```
 
 1. **eeye correction** at full resolution: grey-world, percentile stretch and gamma, CLAHE (electric-eye
-   `auto_vis.c`, about 0.55 ms at 720p on 4 x86 cores).
+   `auto_vis.c`, about 0.55 ms at 720p on 4 x86 cores). On video it runs as eeye runs it, with its smoothing over
+   time (`ee_vis` without `--still`); still mode only for stills.
 2. **Downscale** the corrected frame by a factor s (2 or 4: 640×360 or 320×180).
 3. **CNN edge detection** on the small frame. The only learned step, and the reason for the downscale: on the Pi 4,
    MobileIE took 870 ms at 720p and 76 ms at 256×256 (uie_bench `docs/RESULTS_LOG.md`).
@@ -34,29 +38,47 @@ raw ─► eeye correction (full res) ─┬─► downscale ─► CNN edges �
   and in particular rejects the noise CLAHE amplifies.
 - **H3 (the main risk).** Recall is bounded by step 3. A structure too thin to survive the downscale (a cable, a
   tether) cannot be brought back by step 5. Measure how thin is too thin, at each s.
+- **H4 (temporal coherence).** On video, refinement started from the previous frame's refined vectors (moved by
+  the image motion) costs less and jitters less than refining every frame from scratch, at no loss of accuracy.
+  This is where vectors should beat a raster edge map most clearly: a raster map cannot be carried from frame to
+  frame.
 
 **Out of scope for now:** a learned guided upsampler (arm G, optional, section 4) and any training. Training,
 including a smoke test, needs an explicit go.
 
 ## 2. Data
 
-| Set | Use | Edge truth |
-|---|---|---|
-| Synthetic scenes (section 3) | dev **and** test, from disjoint seeds | exact, sub-pixel |
-| UIEB (`~/data/uieb`) | dev | none: agreement with the full-res reference (fidelity) |
-| AQUALOC harbour 01, 04; archaeological 06 (`~/data/...`) | dev, and temporal stability on video | none: fidelity |
-| Brackish (`~/data/brackish`), dev clips used in uie_bench | dev, temporal stability | none: fidelity |
-| 3D TURBID (`~/data/turbid`) | **held out** (candidate) | edges of the clean reference image |
-| AQUALOC test sequences | **held out** (candidate), temporal stability | none: fidelity |
+Split decided 2026-12-21 (H. Oğuz Bolat), from metadata only. The records, with frame counts, hashes, prior use
+and what was seen before splitting, are `splits/*.json`, written by `scripts/make_splits.py`. Every split is by
+whole sequence, clip or image, never by time within a sequence. **Test data is not opened, run or evaluated in this
+study until the user declares a freeze (section 7).**
 
-- **3D TURBID gives truth on real images.** Each turbid image has a clean reference of the same scene, so edges found
-  at full resolution on the clean image are the reference for edges found on the turbid one. It is the closest to
-  real edge truth underwater available here.
-- **Held-out sets are not opened** for this study until the user declares a freeze (section 7). They were opened for
-  uie_bench, which used them for other questions. That has no bearing here as long as nothing in this study is
-  tuned on them.
-- **Not available yet:** a human-annotated boundary dataset (BSDS500, for instance), degraded by the same water model
-  as the synthetic scenes. Add it only if the synthetic scenes turn out to be too simple. Check its licence first.
+| Set | Kind | Dev | Test (held out) | Edge truth | Role |
+|---|---|---|---|---|---|
+| Synthetic video (section 3, M0b) | colour, moving camera | seeds 2,000,000–2,999,999 | seeds 3,000,000–3,999,999 | exact | **headline**: accuracy and stability against truth |
+| AQUALOC harbour | mono 640×512, 20 fps, moving ROV; 7 seq., 25 min | 01, 04 | 02, 03, 05, 06, 07 | none | **headline real video**: stability, latency, fidelity |
+| AQUALOC archaeological | mono 968×608, 20 fps, 270–380 m, spotlight; 10 seq., 80 min | 06 | 01–05, 07–10 | none | second real site |
+| Brackish | colour 1920×1080, 15 fps, fixed camera; 89 clips, 5 categories, 16.8 min | 15 clips (3 per category) | other 74 clips | none | the only colour real video; supporting |
+| Synthetic stills (section 3) | colour | seeds 0–999,999 | seeds 1,000,000–1,999,999 | exact | component tests (M1, M2) |
+| UIEB | 890 colour stills | all | — | none | debugging and visual checks |
+| 3D TURBID | tank stills, clean references; 60 pairs | — | all | edges of the clean reference | secondary: real turbidity, stills |
+
+- **Real video has no edge truth.** On AQUALOC and Brackish the results are temporal stability, latency, and
+  **fidelity** to a full-resolution reference, reported as fidelity, never as accuracy. A full-resolution Canny map is
+  a reference, not ground truth: scoring against it rewards reproducing Canny's mistakes and would count the CNN's
+  rejection of noise (H2) as misses. On Brackish, whose camera is fixed, a cleaner reference for the static scene
+  comes from edges of a clip's temporal median.
+- **Accuracy** comes from synthetic video (exact truth) and 3D TURBID (edges found at full resolution on each pair's
+  clean reference; that detector and its settings are fixed before the freeze).
+- **Why these dev/test choices:** AQUALOC keeps uie_bench's division, so the sequences already studied in depth stay
+  development. Brackish's dev clips are the 15 uie_bench used; their frames have been looked at, the other 74 have
+  not. uie_bench opened its held-out sets for other questions after its own freeze; no edge detector has run on any
+  of them, and nothing in this study is tuned on them.
+- **AQUALOC is monochrome:** eeye's cast removal does nothing there; its stretch, gamma and CLAHE act on luma.
+- **Considered, not adopted (2026-12-21 search; no paper read):** no underwater video dataset with edge maps was
+  found. Underwater video sets with per-frame object masks exist; their outlines would give recall on annotated
+  objects only (no precision: unannotated edges are everywhere) and are accurate to a few pixels. One may be added
+  as a secondary recall check after reading its paper and licence.
 
 ## 3. Synthetic scenes
 
@@ -81,6 +103,13 @@ A generator renders scenes whose edges are known analytically, then degrades the
   against the geometric truth includes that bias for every arm alike.
 - **Luma contrast is drawn explicitly** (shape luma = background luma ± a drawn amount, 30 % of shapes faint),
   because random RGB colours are often near-isoluminant and detectors see luma.
+
+**Synthetic video (M0b, to build).** The same scenes seen by a moving camera: per frame, a smooth camera path
+(translation, rotation, zoom; occasional fast moves) transforms the whole geometry, so every frame's truth is exact
+and the true motion between frames is known. Sensor noise is drawn fresh per frame; JPEG per frame; drifting
+particles (marine snow) in front of the scene, don't-care in scoring (not required, and an edge on one is not
+counted as false; how well an arm ignores them is reported on its own). Seeds per sequence: dev 2,000,000–2,999,999,
+test 3,000,000–3,999,999 (`splits/synthetic.json`). Rendered at 1280×720 at 30 fps, the size eeye runs at.
 
 ## 4. Arms
 
@@ -135,14 +164,20 @@ is a later decision.
 
 ## 6. Metrics
 
-- **Edge accuracy** (synthetic and 3D TURBID, against truth; UIEB and AQUALOC, against arm A as fidelity):
-  precision, recall and F-measure, matching edges one-to-one within a tolerance of d full-res pixels (d = 1 and 2).
-  Thresholds are swept on dev; the F-measure at the dev-optimal threshold is reported on test (no per-image
-  thresholds).
+Headline metrics, on video: **per-frame latency**, **temporal stability** and **accuracy on synthetic video**.
+
+- **Edge accuracy** (synthetic video and stills, 3D TURBID: against truth) and **fidelity** (AQUALOC, Brackish,
+  UIEB: against a full-resolution reference, reported under that name): precision, recall and F-measure, matching
+  edges one-to-one within a tolerance of d full-res pixels (d = 1 and 2). Thresholds are swept on dev; the F-measure
+  at the dev-optimal threshold is reported on test (no per-image thresholds).
 - **Localization** (synthetic): RMS distance from matched output edges to the true edge, in full-res pixels.
 - **Thin-structure recall** (synthetic, H3): recall of cables against width × s × contrast.
-- **Temporal stability** (video clips): flow warping error of the edge map, raw flow and occlusion masks as in
-  uie_bench `warp` (code copied with a provenance note), and frame-to-frame vertex jitter of the vectors.
+- **Temporal stability** (all video): flow warping error of the edge map, raw flow and occlusion masks as in
+  uie_bench `warp` (code copied with a provenance note); frame-to-frame vertex jitter of the vectors; on synthetic
+  video, with the true motion instead of flow, and the frame-to-frame change of each truth edge's detection
+  (an edge that blinks on and off).
+- **Latency** (headline, per frame, frames in order): median and p99 against the source's frame period, and the
+  share of frames over it.
 - **Cost:**
   - CNN: ONNX Runtime on the Pi 4, 1 and 4 threads, median and p99 ms, as uie_bench measures it.
   - Correction, downscale, vectorize, refine, overlay: the Python prototype is for correctness only, its timing
@@ -152,7 +187,7 @@ is a later decision.
 ## 7. Decisions before the test run (open)
 
 To be fixed by the user before any held-out data is opened:
-- **Test sets:** 3D TURBID, AQUALOC test sequences, or both.
+- **Test sets:** decided 2026-12-21, section 2 and `splits/*.json`.
 - **Go/no-go for an eeye port.** Proposed shape, thresholds to be set:
   - F beats D (and E beats C) on F-measure at d = 1, on dev and on test;
   - F is within X of B on F-measure at d = 1;
@@ -164,11 +199,12 @@ To be fixed by the user before any held-out data is opened:
 
 | Step | Work | Output |
 |---|---|---|
-| M0 | Synthetic generator, metrics, tests; copy in the eeye correction (`ee_vis`) with provenance | scored synthetic dev set |
+| M0 | Synthetic generator, metrics, tests; copy in the eeye correction (`ee_vis`) with provenance | scored synthetic dev set (done) |
+| M0b | Synthetic video generator with per-frame truth and true motion; video scoring (stability, latency) | synthetic dev video set |
 | M1 | Arms A and C | how much a plain downscale loses, at s = 2 and 4 |
-| M2 | Vectorize and refine; arm E | H1 tested with Canny, before any CNN |
+| M2 | Vectorize and refine; arm E, per frame and carried from frame to frame (H4) | H1 and H4 tested with Canny, before any CNN |
 | M3 | Read the CNN candidates, export, time on the Pi | one or two CNNs that fit the budget |
-| M4 | Arms B, D, F; ablations; temporal stability on dev clips | dev results, parameters chosen |
+| M4 | Arms B, D, F on dev video; ablations | dev results, parameters chosen |
 | M5 | Freeze (section 7), then the held-out run | test results |
 | M6 | Port decision; if go, C implementation in electric-eye as an effect with overlay | eeye mode |
 
@@ -188,6 +224,7 @@ src/image_enhance_vectors/
   metrics.py     matching, F-measure, localization, warp error
   cli.py
 native/          copied electric-eye correction and ee_vis, with PROVENANCE.md
+splits/          dev/test records (*.json), written by scripts/make_splits.py
 models/          ONNX files (not committed) and their sidecars (committed)
 docs/            PLAN.md, RESULTS_LOG.md, FREEZE.md
 tests/

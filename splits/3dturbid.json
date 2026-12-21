@@ -1,0 +1,798 @@
+{
+ "dataset": "3D TURBID (Duarte, Codevilla, Gaya, Botelho, IEEE OCEANS 2016 Shanghai), TURBID3D.zip",
+ "local_root": "~/data/turbid",
+ "decided": "2026-12-21",
+ "decided_by": "H. Oğuz Bolat",
+ "drafted_by": "Claude (Opus 5.5), from metadata only; record this for an AI disclosure",
+ "rule": "Split by whole sequence, clip or image, never by time within a sequence. Development data may be used for any choice (parameters, thresholds, which arms enter, how scoring treats edge cases). Test data is not opened, run or evaluated in this study until the user declares a freeze (docs/FREEZE.md); then every choice is applied to it unchanged.",
+ "dev": [],
+ "test": "all pairs",
+ "role": "secondary, stills: accuracy on real turbidity, against edges found at full resolution on each pair's clean reference (the reference detector and its settings are fixed before the freeze).",
+ "pairing_source": {
+  "repo": "uie_bench",
+  "commit": "9967cf14ae3458a43d13c34a65c840c50420db69",
+  "file": "splits/3dturbid.json",
+  "sha256": "991a36d1d6e801a74d0bfeca76ef7887ad18039c9018bea153d1b5e134b47535"
+ },
+ "pairing_rule": "Each degraded image is paired with ref.jpg in its own folder: the dataset description defines the reference I0 as the average of 30 clean-water images. Pairs whose sizes differ are excluded. A folder without ref.jpg is excluded.",
+ "n_pairs": 60,
+ "scenes": [
+  "Chlorophyll-front",
+  "DeepBlue",
+  "Milk"
+ ],
+ "excluded": [
+  {
+   "id": "Chlorophyll-side/0",
+   "reason": "no reference: the folder has no ref.jpg, and the dataset description (Duarte et al. 2016) defines the reference I0 but does not describe a side view, so taking 0.jpg as I0 would be a judgement (docs/FREEZE.md section 2: ambiguous pairing is excluded)"
+  },
+  {
+   "id": "Chlorophyll-side/1",
+   "reason": "no reference: the folder has no ref.jpg, and the dataset description (Duarte et al. 2016) defines the reference I0 but does not describe a side view, so taking 0.jpg as I0 would be a judgement (docs/FREEZE.md section 2: ambiguous pairing is excluded)"
+  },
+  {
+   "id": "Chlorophyll-side/10",
+   "reason": "no reference: the folder has no ref.jpg, and the dataset description (Duarte et al. 2016) defines the reference I0 but does not describe a side view, so taking 0.jpg as I0 would be a judgement (docs/FREEZE.md section 2: ambiguous pairing is excluded)"
+  },
+  {
+   "id": "Chlorophyll-side/11",
+   "reason": "no reference: the folder has no ref.jpg, and the dataset description (Duarte et al. 2016) defines the reference I0 but does not describe a side view, so taking 0.jpg as I0 would be a judgement (docs/FREEZE.md section 2: ambiguous pairing is excluded)"
+  },
+  {
+   "id": "Chlorophyll-side/12",
+   "reason": "no reference: the folder has no ref.jpg, and the dataset description (Duarte et al. 2016) defines the reference I0 but does not describe a side view, so taking 0.jpg as I0 would be a judgement (docs/FREEZE.md section 2: ambiguous pairing is excluded)"
+  },
+  {
+   "id": "Chlorophyll-side/13",
+   "reason": "no reference: the folder has no ref.jpg, and the dataset description (Duarte et al. 2016) defines the reference I0 but does not describe a side view, so taking 0.jpg as I0 would be a judgement (docs/FREEZE.md section 2: ambiguous pairing is excluded)"
+  },
+  {
+   "id": "Chlorophyll-side/14",
+   "reason": "no reference: the folder has no ref.jpg, and the dataset description (Duarte et al. 2016) defines the reference I0 but does not describe a side view, so taking 0.jpg as I0 would be a judgement (docs/FREEZE.md section 2: ambiguous pairing is excluded)"
+  },
+  {
+   "id": "Chlorophyll-side/15",
+   "reason": "no reference: the folder has no ref.jpg, and the dataset description (Duarte et al. 2016) defines the reference I0 but does not describe a side view, so taking 0.jpg as I0 would be a judgement (docs/FREEZE.md section 2: ambiguous pairing is excluded)"
+  },
+  {
+   "id": "Chlorophyll-side/16",
+   "reason": "no reference: the folder has no ref.jpg, and the dataset description (Duarte et al. 2016) defines the reference I0 but does not describe a side view, so taking 0.jpg as I0 would be a judgement (docs/FREEZE.md section 2: ambiguous pairing is excluded)"
+  },
+  {
+   "id": "Chlorophyll-side/17",
+   "reason": "no reference: the folder has no ref.jpg, and the dataset description (Duarte et al. 2016) defines the reference I0 but does not describe a side view, so taking 0.jpg as I0 would be a judgement (docs/FREEZE.md section 2: ambiguous pairing is excluded)"
+  },
+  {
+   "id": "Chlorophyll-side/18",
+   "reason": "no reference: the folder has no ref.jpg, and the dataset description (Duarte et al. 2016) defines the reference I0 but does not describe a side view, so taking 0.jpg as I0 would be a judgement (docs/FREEZE.md section 2: ambiguous pairing is excluded)"
+  },
+  {
+   "id": "Chlorophyll-side/19",
+   "reason": "no reference: the folder has no ref.jpg, and the dataset description (Duarte et al. 2016) defines the reference I0 but does not describe a side view, so taking 0.jpg as I0 would be a judgement (docs/FREEZE.md section 2: ambiguous pairing is excluded)"
+  },
+  {
+   "id": "Chlorophyll-side/2",
+   "reason": "no reference: the folder has no ref.jpg, and the dataset description (Duarte et al. 2016) defines the reference I0 but does not describe a side view, so taking 0.jpg as I0 would be a judgement (docs/FREEZE.md section 2: ambiguous pairing is excluded)"
+  },
+  {
+   "id": "Chlorophyll-side/20",
+   "reason": "no reference: the folder has no ref.jpg, and the dataset description (Duarte et al. 2016) defines the reference I0 but does not describe a side view, so taking 0.jpg as I0 would be a judgement (docs/FREEZE.md section 2: ambiguous pairing is excluded)"
+  },
+  {
+   "id": "Chlorophyll-side/21",
+   "reason": "no reference: the folder has no ref.jpg, and the dataset description (Duarte et al. 2016) defines the reference I0 but does not describe a side view, so taking 0.jpg as I0 would be a judgement (docs/FREEZE.md section 2: ambiguous pairing is excluded)"
+  },
+  {
+   "id": "Chlorophyll-side/3",
+   "reason": "no reference: the folder has no ref.jpg, and the dataset description (Duarte et al. 2016) defines the reference I0 but does not describe a side view, so taking 0.jpg as I0 would be a judgement (docs/FREEZE.md section 2: ambiguous pairing is excluded)"
+  },
+  {
+   "id": "Chlorophyll-side/4",
+   "reason": "no reference: the folder has no ref.jpg, and the dataset description (Duarte et al. 2016) defines the reference I0 but does not describe a side view, so taking 0.jpg as I0 would be a judgement (docs/FREEZE.md section 2: ambiguous pairing is excluded)"
+  },
+  {
+   "id": "Chlorophyll-side/5",
+   "reason": "no reference: the folder has no ref.jpg, and the dataset description (Duarte et al. 2016) defines the reference I0 but does not describe a side view, so taking 0.jpg as I0 would be a judgement (docs/FREEZE.md section 2: ambiguous pairing is excluded)"
+  },
+  {
+   "id": "Chlorophyll-side/6",
+   "reason": "no reference: the folder has no ref.jpg, and the dataset description (Duarte et al. 2016) defines the reference I0 but does not describe a side view, so taking 0.jpg as I0 would be a judgement (docs/FREEZE.md section 2: ambiguous pairing is excluded)"
+  },
+  {
+   "id": "Chlorophyll-side/7",
+   "reason": "no reference: the folder has no ref.jpg, and the dataset description (Duarte et al. 2016) defines the reference I0 but does not describe a side view, so taking 0.jpg as I0 would be a judgement (docs/FREEZE.md section 2: ambiguous pairing is excluded)"
+  },
+  {
+   "id": "Chlorophyll-side/8",
+   "reason": "no reference: the folder has no ref.jpg, and the dataset description (Duarte et al. 2016) defines the reference I0 but does not describe a side view, so taking 0.jpg as I0 would be a judgement (docs/FREEZE.md section 2: ambiguous pairing is excluded)"
+  },
+  {
+   "id": "Chlorophyll-side/9",
+   "reason": "no reference: the folder has no ref.jpg, and the dataset description (Duarte et al. 2016) defines the reference I0 but does not describe a side view, so taking 0.jpg as I0 would be a judgement (docs/FREEZE.md section 2: ambiguous pairing is excluded)"
+  }
+ ],
+ "files": {
+  "Chlorophyll/frontView/ref.jpg": {
+   "sha256": "280e44cb82f7221e504f946e96945c9aacc339a66f96fd6f50d55a2977e9c549",
+   "size": [
+    3565,
+    2674
+   ],
+   "role": "reference"
+  },
+  "Chlorophyll/frontView/1.jpg": {
+   "sha256": "ce69c304cce1c5f6168b7f6503f75d812a6990462ccb8c76d75c6a0d9b99394e",
+   "size": [
+    3565,
+    2674
+   ],
+   "role": "degraded"
+  },
+  "Chlorophyll/frontView/10.jpg": {
+   "sha256": "dc4336b07ca1ae909a1c011527c7163e37306dee9286d0caf37db092c70a5faa",
+   "size": [
+    3565,
+    2674
+   ],
+   "role": "degraded"
+  },
+  "Chlorophyll/frontView/11.jpg": {
+   "sha256": "12263bff73da20a8c3b629f3e42d7832f69318418c6d72583e361591bc5b10a9",
+   "size": [
+    3565,
+    2674
+   ],
+   "role": "degraded"
+  },
+  "Chlorophyll/frontView/12.jpg": {
+   "sha256": "a76c69f9cba3c2d7d6ca030a61c361eae0cf618ea774c9026bb432b310ac08e9",
+   "size": [
+    3565,
+    2674
+   ],
+   "role": "degraded"
+  },
+  "Chlorophyll/frontView/13.jpg": {
+   "sha256": "bfa7e09f56e932908b4e8980f5d36d7f84eb0d505e82e8aa51ad72566b4c5c18",
+   "size": [
+    3565,
+    2674
+   ],
+   "role": "degraded"
+  },
+  "Chlorophyll/frontView/14.jpg": {
+   "sha256": "24d7eab3e75495db310a0a04dc264e76555d79221ef1ae36a25bd83a9d2e1c0c",
+   "size": [
+    3565,
+    2674
+   ],
+   "role": "degraded"
+  },
+  "Chlorophyll/frontView/15.jpg": {
+   "sha256": "f4deeda1eb1dd9d3858184bb81ce4f6cc2087fb8f635c7615dec26048ad3caa0",
+   "size": [
+    3565,
+    2674
+   ],
+   "role": "degraded"
+  },
+  "Chlorophyll/frontView/16.jpg": {
+   "sha256": "6761df5960e4a2056113138ac289501ebdbba8d9ea5139279a999d7ebd17e632",
+   "size": [
+    3565,
+    2674
+   ],
+   "role": "degraded"
+  },
+  "Chlorophyll/frontView/17.jpg": {
+   "sha256": "10106fe569d2ff25e62adcf76340cb74f0fd92da7bc4ce5754b79a48ca12eda7",
+   "size": [
+    3565,
+    2674
+   ],
+   "role": "degraded"
+  },
+  "Chlorophyll/frontView/18.jpg": {
+   "sha256": "5e464aacdae03f99a5d53fce6d4ff60b52320be87d0082b04d8ab8d486b3206f",
+   "size": [
+    3565,
+    2674
+   ],
+   "role": "degraded"
+  },
+  "Chlorophyll/frontView/19.jpg": {
+   "sha256": "29413da24199012d0a1046d9b0dedc027e8f5799842257fbf9d955983d4259c9",
+   "size": [
+    3565,
+    2674
+   ],
+   "role": "degraded"
+  },
+  "Chlorophyll/frontView/2.jpg": {
+   "sha256": "7d57ff6e632c38aa89efd97f0a51a458e34f4e6e86d0faa8a5e064b135cd7298",
+   "size": [
+    3565,
+    2674
+   ],
+   "role": "degraded"
+  },
+  "Chlorophyll/frontView/20.jpg": {
+   "sha256": "8cfd88814880bc4bc6592ead8f6dedde8d01c52e2ebf2b0d7783a9242a7ff82e",
+   "size": [
+    3565,
+    2674
+   ],
+   "role": "degraded"
+  },
+  "Chlorophyll/frontView/21.jpg": {
+   "sha256": "b52885e318f24c859f3e664717522241663b0e3f318d01f492255c7f4260a006",
+   "size": [
+    3565,
+    2674
+   ],
+   "role": "degraded"
+  },
+  "Chlorophyll/frontView/3.jpg": {
+   "sha256": "3e5e1df1f49583f7d48f132e4a8db503ef1597eab6da78f4bb12e94e6617a1af",
+   "size": [
+    3565,
+    2674
+   ],
+   "role": "degraded"
+  },
+  "Chlorophyll/frontView/4.jpg": {
+   "sha256": "cd200b5860f48df04ec17d59f6d587f27139cf7713bffd358f9bdab9e532c274",
+   "size": [
+    3565,
+    2674
+   ],
+   "role": "degraded"
+  },
+  "Chlorophyll/frontView/5.jpg": {
+   "sha256": "0f56e08ed77abdd054d2d2e2bf1f54c15d07a27e6d3f14d256df901503f84bd3",
+   "size": [
+    3565,
+    2674
+   ],
+   "role": "degraded"
+  },
+  "Chlorophyll/frontView/6.jpg": {
+   "sha256": "77ac8700fb92a2b1c6b106121b71d465426f26760d4b22506012ca16c5ace293",
+   "size": [
+    3565,
+    2674
+   ],
+   "role": "degraded"
+  },
+  "Chlorophyll/frontView/7.jpg": {
+   "sha256": "06c1f1f275c393afcc720921cb5ec1be64957a6735d29d42c50b52e75f3bfd05",
+   "size": [
+    3565,
+    2674
+   ],
+   "role": "degraded"
+  },
+  "Chlorophyll/frontView/8.jpg": {
+   "sha256": "e7268b032b651afaaf49d1348652a161c843b58f873dc1a7f395a1118bc3d463",
+   "size": [
+    3565,
+    2674
+   ],
+   "role": "degraded"
+  },
+  "Chlorophyll/frontView/9.jpg": {
+   "sha256": "005f61508edb4ecd01504722348ce687db8aee8cd82420152faa52bb712bd383",
+   "size": [
+    3565,
+    2674
+   ],
+   "role": "degraded"
+  },
+  "DeepBlue/ref.jpg": {
+   "sha256": "0b732b862bbbf88795b7aa6914cb42c0d4bd9bc440d994aec3208836bbde8728",
+   "size": [
+    3630,
+    2723
+   ],
+   "role": "reference"
+  },
+  "DeepBlue/1.jpg": {
+   "sha256": "b12e384570c4c15fefc60e17e4b38c00952b590333f1d9ffe07dbe3ec9a4d2db",
+   "size": [
+    3630,
+    2723
+   ],
+   "role": "degraded"
+  },
+  "DeepBlue/10.jpg": {
+   "sha256": "6e8fb78dc626b025fb9dc8db9706d704fbdc822ad2a24a8bf87c50d0b2a2a917",
+   "size": [
+    3630,
+    2723
+   ],
+   "role": "degraded"
+  },
+  "DeepBlue/11.jpg": {
+   "sha256": "09e0c4e43b0917f068ba172380cce1afed8e51ec3485500f626eabe09965476b",
+   "size": [
+    3630,
+    2723
+   ],
+   "role": "degraded"
+  },
+  "DeepBlue/12.jpg": {
+   "sha256": "0e3c2ebb4201ec697052cc91b5588aad8b49e950ce37afb09f23c0ad2af4e63b",
+   "size": [
+    3630,
+    2723
+   ],
+   "role": "degraded"
+  },
+  "DeepBlue/13.jpg": {
+   "sha256": "4a96b472837cb35df86c94d4f1f7a5670c61b10dc9ee2cff1e072d066d4b032e",
+   "size": [
+    3630,
+    2723
+   ],
+   "role": "degraded"
+  },
+  "DeepBlue/14.jpg": {
+   "sha256": "f61496e70d17b9b7deb3697b78a40676eb069cb6e6a914f1d5b63c201d25ef6d",
+   "size": [
+    3630,
+    2723
+   ],
+   "role": "degraded"
+  },
+  "DeepBlue/15.jpg": {
+   "sha256": "7adee8b1b55a79e5ca972996ef514ceee8747127a65246bafce32efcbcac16bd",
+   "size": [
+    3630,
+    2723
+   ],
+   "role": "degraded"
+  },
+  "DeepBlue/16.jpg": {
+   "sha256": "5cbfda2c56694bd41f2d8389ece60c33d725cb88e84671b7d8a2fbeffa685a5d",
+   "size": [
+    3630,
+    2723
+   ],
+   "role": "degraded"
+  },
+  "DeepBlue/17.jpg": {
+   "sha256": "4da9da78b11de72d7fd0cfd02eb554be969ad586e47c7d3f3a1fff4500731a4b",
+   "size": [
+    3630,
+    2723
+   ],
+   "role": "degraded"
+  },
+  "DeepBlue/18.jpg": {
+   "sha256": "738def037c7765191bc22648565cb87db4926c817f4592d3c1071a8807cd2e07",
+   "size": [
+    3630,
+    2723
+   ],
+   "role": "degraded"
+  },
+  "DeepBlue/19.jpg": {
+   "sha256": "57351e0327b1b1918ded9db3c4ea44307fdc30ac8b506488d3f50be0bbea1df8",
+   "size": [
+    3630,
+    2723
+   ],
+   "role": "degraded"
+  },
+  "DeepBlue/2.jpg": {
+   "sha256": "af3f01422e75505603e9182433dde7dd850a154c482092e6eb03a9f03ae8021d",
+   "size": [
+    3630,
+    2723
+   ],
+   "role": "degraded"
+  },
+  "DeepBlue/20.jpg": {
+   "sha256": "ae438123aa6c5cc154e0d9d09c202aaf20ed2bb6c1e802dad60610d6454338fd",
+   "size": [
+    3630,
+    2723
+   ],
+   "role": "degraded"
+  },
+  "DeepBlue/3.jpg": {
+   "sha256": "e3e42542bb702c156e85a63fb2a990868a86d4e477f763669c8ead8de5952daf",
+   "size": [
+    3630,
+    2723
+   ],
+   "role": "degraded"
+  },
+  "DeepBlue/4.jpg": {
+   "sha256": "0af7f0472556a2e46b59235745ba63345058fa558cc66fb8f5c0069b0e7ff7a3",
+   "size": [
+    3630,
+    2723
+   ],
+   "role": "degraded"
+  },
+  "DeepBlue/5.jpg": {
+   "sha256": "e5eeeafe8cac921ba4e538668bfdf24bfe3f318fa904894cb7d6a823994f3c15",
+   "size": [
+    3630,
+    2723
+   ],
+   "role": "degraded"
+  },
+  "DeepBlue/6.jpg": {
+   "sha256": "3f25d8c8d41c93dca6a7073f4f6ea6bd83532b427d02c8559803aa5efe0b9fb0",
+   "size": [
+    3630,
+    2723
+   ],
+   "role": "degraded"
+  },
+  "DeepBlue/7.jpg": {
+   "sha256": "0bdda8957ad6982f6e3b6c0bd7aae23d92d6e4ac1eb13259e8ef0eb597924100",
+   "size": [
+    3630,
+    2723
+   ],
+   "role": "degraded"
+  },
+  "DeepBlue/8.jpg": {
+   "sha256": "717ba7ad8994125fc83987c23529888c63b68bb58f57c1473d54b2f475d12fe8",
+   "size": [
+    3630,
+    2723
+   ],
+   "role": "degraded"
+  },
+  "DeepBlue/9.jpg": {
+   "sha256": "380aee46a5486ba12d1280cee5a5205c97f27712d4606d777196919c832d0970",
+   "size": [
+    3630,
+    2723
+   ],
+   "role": "degraded"
+  },
+  "Milk/ref.jpg": {
+   "sha256": "55952623a66e3b03da33ff35412dcc6bcb9f1403a5faf2969956fd665735c032",
+   "size": [
+    3676,
+    2496
+   ],
+   "role": "reference"
+  },
+  "Milk/2.jpg": {
+   "sha256": "520bce0de4d6528a75e408b95eaff422bcc0d33902451444994746e4a7b8c5f6",
+   "size": [
+    3676,
+    2496
+   ],
+   "role": "degraded"
+  },
+  "Milk/3.jpg": {
+   "sha256": "5dafce74fb0972e64b9bb6f08ffb3c7a189209d638e8c6af0eff0c17b658a97b",
+   "size": [
+    3676,
+    2496
+   ],
+   "role": "degraded"
+  },
+  "Milk/4.jpg": {
+   "sha256": "2e1f648af55e0757f8c4fb7e78302d0ede6033c40e8aa374736234b383e03b7d",
+   "size": [
+    3676,
+    2496
+   ],
+   "role": "degraded"
+  },
+  "Milk/5.jpg": {
+   "sha256": "8a848946e1e4a3e3942a03c1b14cffeed34ec032364dea198e7da926bcdcaac7",
+   "size": [
+    3676,
+    2496
+   ],
+   "role": "degraded"
+  },
+  "Milk/6.jpg": {
+   "sha256": "34acd827b2c12aa64e9b8ae59729764e225ecdba4037a8d20e2de9f0dc3c988a",
+   "size": [
+    3676,
+    2496
+   ],
+   "role": "degraded"
+  },
+  "Milk/7.jpg": {
+   "sha256": "7b5890882d27aab89e35a13c7411c1050b4d946124a58bf43a6278d5427d1b20",
+   "size": [
+    3676,
+    2496
+   ],
+   "role": "degraded"
+  },
+  "Milk/8.jpg": {
+   "sha256": "1519ca756f2bf6dc9923f058a5abaf436bf420ec143002013620142164f0def6",
+   "size": [
+    3676,
+    2496
+   ],
+   "role": "degraded"
+  },
+  "Milk/9.jpg": {
+   "sha256": "0f8ece0ca5b2367f05cfa907e1b6bd3b7e47e344c836344c61806daefc25c649",
+   "size": [
+    3676,
+    2496
+   ],
+   "role": "degraded"
+  },
+  "Milk/a10.jpg": {
+   "sha256": "8f4dc0e6b2cba6b2eded99c26fa207b842508dcb72b1f4b927f232466495e615",
+   "size": [
+    3676,
+    2496
+   ],
+   "role": "degraded"
+  },
+  "Milk/a11.jpg": {
+   "sha256": "298f078d50d28c0479ac30027c68536ded7f2b852f3c03d86ab23cc10b547816",
+   "size": [
+    3676,
+    2496
+   ],
+   "role": "degraded"
+  },
+  "Milk/a12.jpg": {
+   "sha256": "d09088e3eef1afe9478e1d08cf3996022e3577752d6360aa7528e3ddc9d6f9f0",
+   "size": [
+    3676,
+    2496
+   ],
+   "role": "degraded"
+  },
+  "Milk/a13.jpg": {
+   "sha256": "f7206b945f8fd2a4a9663685e7536b10850aef710533111f6bec2b2be25cee3b",
+   "size": [
+    3676,
+    2496
+   ],
+   "role": "degraded"
+  },
+  "Milk/a14.jpg": {
+   "sha256": "61be1d25be646a0e3026065026a99edac48e7c0d5844b459e031a9218ffb4ce7",
+   "size": [
+    3676,
+    2496
+   ],
+   "role": "degraded"
+  },
+  "Milk/a15.jpg": {
+   "sha256": "4fda751bb20ec0e6718e306ac383981154ea83316834ba2de319b7278ca3e10f",
+   "size": [
+    3676,
+    2496
+   ],
+   "role": "degraded"
+  },
+  "Milk/a16.jpg": {
+   "sha256": "5c6a9ca7d3f12e58d21459c894ead300595fa7d223ee36ffd58dfa52d2774007",
+   "size": [
+    3676,
+    2496
+   ],
+   "role": "degraded"
+  },
+  "Milk/a17.jpg": {
+   "sha256": "2a57fdd71fa57a6a22cbeec57862d3d4a09171187962c689b33e06d09076ae09",
+   "size": [
+    3676,
+    2496
+   ],
+   "role": "degraded"
+  },
+  "Milk/a18.jpg": {
+   "sha256": "d31f801c5b1514819474cd289f9ac6589a76ad47b678596118747a2ee25ec793",
+   "size": [
+    3676,
+    2496
+   ],
+   "role": "degraded"
+  },
+  "Milk/a19.jpg": {
+   "sha256": "652f409af1f8b3238809bb71455ea7fb3e8a6be626f5d68fddc29e75d951f52c",
+   "size": [
+    3676,
+    2496
+   ],
+   "role": "degraded"
+  },
+  "Milk/b20.jpg": {
+   "sha256": "dbdcf4c341f89cf60a25730f81e0276ac1d9c3313f999f19d244af7ac4321caf",
+   "size": [
+    3676,
+    2496
+   ],
+   "role": "degraded"
+  },
+  "Chlorophyll/sideView/0.jpg": {
+   "sha256": "23dace2eec95d07045f9b5cbf907de42982f4efe498064b40f1a354309796eb4",
+   "size": [
+    3614,
+    2711
+   ],
+   "role": "excluded"
+  },
+  "Chlorophyll/sideView/1.jpg": {
+   "sha256": "03681570d8a8c9198edb56e0b2494f338c82df7e7919ae30d27d0247c6108839",
+   "size": [
+    3614,
+    2711
+   ],
+   "role": "excluded"
+  },
+  "Chlorophyll/sideView/10.jpg": {
+   "sha256": "656129ccfc6d926e7940200d984e922dc61574bea92083aa8abc4c2d05a63920",
+   "size": [
+    3614,
+    2711
+   ],
+   "role": "excluded"
+  },
+  "Chlorophyll/sideView/11.jpg": {
+   "sha256": "97475c2abcb2314d598c6e28ff6c7190a0bd4635e8415222d91b60ebcf09a8b5",
+   "size": [
+    3614,
+    2711
+   ],
+   "role": "excluded"
+  },
+  "Chlorophyll/sideView/12.jpg": {
+   "sha256": "e7bc723a0b5005a7b32c0e4fa7f9de5104b7440f993f8460083c518c7f8c98b6",
+   "size": [
+    3614,
+    2711
+   ],
+   "role": "excluded"
+  },
+  "Chlorophyll/sideView/13.jpg": {
+   "sha256": "b9778838e4366160ac62ac0572b4395ad1fd7eae22fec003a95041301821268e",
+   "size": [
+    3614,
+    2711
+   ],
+   "role": "excluded"
+  },
+  "Chlorophyll/sideView/14.jpg": {
+   "sha256": "ff4352f3b667837a2f898f1e31deffe8d442055e562fe1c7b5b9a01ae9420049",
+   "size": [
+    3614,
+    2711
+   ],
+   "role": "excluded"
+  },
+  "Chlorophyll/sideView/15.jpg": {
+   "sha256": "3f7996305d0abacf140e0ae7d673a9bf4419c1f87e7ca4c7fc148ddeded811e4",
+   "size": [
+    3614,
+    2711
+   ],
+   "role": "excluded"
+  },
+  "Chlorophyll/sideView/16.jpg": {
+   "sha256": "50381c850768922c65411d62ba920f88569ddab31d68c38cd84aeab1b70090a5",
+   "size": [
+    3614,
+    2711
+   ],
+   "role": "excluded"
+  },
+  "Chlorophyll/sideView/17.jpg": {
+   "sha256": "d15f48944373b4ba710beb73b2606385ea69707e9bd66d30a9a6493a937381cd",
+   "size": [
+    3614,
+    2711
+   ],
+   "role": "excluded"
+  },
+  "Chlorophyll/sideView/18.jpg": {
+   "sha256": "d1d459ad6fffa3030c39a913f2b235fa6af28200b82ab428139a10a1d89eb852",
+   "size": [
+    3614,
+    2711
+   ],
+   "role": "excluded"
+  },
+  "Chlorophyll/sideView/19.jpg": {
+   "sha256": "d52ca535f850dcd2689c693fb8a9e957a4c73cee41b5665479edae64c2447152",
+   "size": [
+    3614,
+    2711
+   ],
+   "role": "excluded"
+  },
+  "Chlorophyll/sideView/2.jpg": {
+   "sha256": "ebc82a81533d1edb1f64c04063ced0dc86f589058109e82527eb4199d217d1cd",
+   "size": [
+    3614,
+    2711
+   ],
+   "role": "excluded"
+  },
+  "Chlorophyll/sideView/20.jpg": {
+   "sha256": "589ae6e565ac4c0b6e2af30373234528fb194a99dae0216065a8d9d146bbc2a8",
+   "size": [
+    3614,
+    2711
+   ],
+   "role": "excluded"
+  },
+  "Chlorophyll/sideView/21.jpg": {
+   "sha256": "b8731e06488380e99f5882388096b7deadf992f5e6194414ad068035456ec73a",
+   "size": [
+    3614,
+    2711
+   ],
+   "role": "excluded"
+  },
+  "Chlorophyll/sideView/3.jpg": {
+   "sha256": "10e05400f07659bfd388fd0f69d5d0e655d8d7b452f3a420bb43c1f7cc6c6d49",
+   "size": [
+    3614,
+    2711
+   ],
+   "role": "excluded"
+  },
+  "Chlorophyll/sideView/4.jpg": {
+   "sha256": "b046f8faaf008f5f5a88b6c52ec82e5066389094967cb13f89812115fe89703d",
+   "size": [
+    3614,
+    2711
+   ],
+   "role": "excluded"
+  },
+  "Chlorophyll/sideView/5.jpg": {
+   "sha256": "9735946ef165b9b6155060f40aebe2e03ed4fa197aa8d1e2c3df74a6387fcb6b",
+   "size": [
+    3614,
+    2711
+   ],
+   "role": "excluded"
+  },
+  "Chlorophyll/sideView/6.jpg": {
+   "sha256": "a047c1455348cf1c14e90b9bcbd34c7b2450ee3e75a4dbae37adc28d1ed1e70d",
+   "size": [
+    3614,
+    2711
+   ],
+   "role": "excluded"
+  },
+  "Chlorophyll/sideView/7.jpg": {
+   "sha256": "0e6a0f3732ef308a8ba74cbad1f062a88fde2719c8233d0996296e70e12ac75b",
+   "size": [
+    3614,
+    2711
+   ],
+   "role": "excluded"
+  },
+  "Chlorophyll/sideView/8.jpg": {
+   "sha256": "e74cd9a34d67cd163b79929bb1c9f91083698aaff06a83b30fb499a5345789b0",
+   "size": [
+    3614,
+    2711
+   ],
+   "role": "excluded"
+  },
+  "Chlorophyll/sideView/9.jpg": {
+   "sha256": "d52de926f5fa7cea81a14260a2b4e282f7a80ccee7a24656d9417786e85a0bc1",
+   "size": [
+    3614,
+    2711
+   ],
+   "role": "excluded"
+  }
+ },
+ "prior_use": "uie_bench: its held-out quality test, run after its freeze (2026-12-19). No edge detector has run on it.",
+ "zip_sha256": "811e59a5c524bcb3b2a0a6ad3d8744bccc68c6869d6008d4971cd291621ddb56"
+}

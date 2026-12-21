@@ -4,10 +4,11 @@ edge map brought back to full resolution by nearest-neighbour upsampling and thi
 Each arm runs on the camera's frame (`degraded`) and on the eeye-corrected frame (`eeye`, eeye's correction in
 still mode at full resolution, then downscaled: step 1 before step 2 of the pipeline).
 
-Canny's parameters are swept over a grid: Gaussian pre-smoothing sigma (in pixels of the resolution Canny runs at)
-and the low hysteresis threshold, with high = 2 x low. Counts are summed over the set for every setting, and each
-arm is reported at the setting with the best F-measure over the whole set (one setting for all images, the
-dev-optimal setting the plan asks for; never one per image). A best setting on the edge of the grid is flagged.
+Canny's parameters are swept over a grid: Gaussian pre-smoothing sigma (in pixels of the resolution Canny runs at;
+0 for none) and the low hysteresis threshold, with high = 2 x low. Counts are summed over the set for every setting,
+and each arm is reported at the setting with the best F-measure over the whole set (one setting for all images, the
+dev-optimal setting the plan asks for; never one per image). A best setting on the edge of the grid is flagged
+(sigma 0 is a floor, not an edge).
 """
 from __future__ import annotations
 
@@ -33,7 +34,8 @@ KEY_FIELDS = ("input", "arm", "scale", "sigma", "low", "d")
 @dataclass(frozen=True)
 class Grid:
     scales: tuple[int, ...] = (1, 2, 4)
-    sigmas: tuple[float, ...] = (0.7, 1.0, 1.4, 2.0)
+    # sigma 0: no smoothing beyond what INTER_AREA downscaling already does
+    sigmas: tuple[float, ...] = (0.0, 0.5, 0.7, 1.0, 1.4, 2.0)
     lows: tuple[float, ...] = (10, 14, 20, 28, 40, 57, 80, 113, 160, 226, 320)
     tolerances: tuple[float, ...] = (1.0, 2.0)
 
@@ -96,7 +98,7 @@ def score_scene(set_dir: Path, name: str, inputs: tuple[str, ...], grid: Grid, m
         for s in grid.scales:
             small = downscale(gray, s)
             for sigma in grid.sigmas:
-                blurred = cv2.GaussianBlur(small, (0, 0), sigma)
+                blurred = cv2.GaussianBlur(small, (0, 0), sigma) if sigma > 0 else small
                 for low in grid.lows:
                     edges = upsample_thin(cv2.Canny(blurred, low, 2 * low) > 0, s)
                     for d in grid.tolerances:
@@ -141,7 +143,8 @@ def best(agg: list[dict], grid: Grid) -> list[dict]:
     for key in sorted(groups):
         r = dict(max(groups[key], key=lambda x: x["f"]))
         edge = []
-        if r["sigma"] in (min(grid.sigmas), max(grid.sigmas)) and len(grid.sigmas) > 1:
+        # sigma 0 is a floor, not a grid edge: there is no less smoothing to try
+        if len(grid.sigmas) > 1 and (r["sigma"] == max(grid.sigmas) or r["sigma"] == min(grid.sigmas) > 0):
             edge.append("sigma")
         if r["low"] in (min(grid.lows), max(grid.lows)) and len(grid.lows) > 1:
             edge.append("low")

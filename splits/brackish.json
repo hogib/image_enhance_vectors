@@ -1,0 +1,1303 @@
+{
+ "dataset": "Brackish: fixed camera in brackish water, colour 1920x1080 at 15 fps, 89 clips in 5 categories",
+ "local_root": "~/data/brackish/dataset/videos",
+ "decided": "2026-12-21",
+ "decided_by": "H. Oğuz Bolat",
+ "drafted_by": "Claude (Opus 5.5), from metadata only; record this for an AI disclosure",
+ "rule": "Split by whole sequence, clip or image, never by time within a sequence. Development data may be used for any choice (parameters, thresholds, which arms enter, how scoring treats edge cases). Test data is not opened, run or evaluated in this study until the user declares a freeze (docs/FREEZE.md); then every choice is applied to it unchanged.",
+ "role": "the only colour real video; supporting, not headline: the camera is fixed (uie_bench STUDY_DESIGN), so temporal stability here mostly measures flicker. Its static background also allows a cleaner full-resolution reference from the temporal median of a clip.",
+ "dev": [
+  "crab/2019-03-06_22-01-00to2019-03-06_22-01-09_1.avi",
+  "crab/2019-03-19_19-56-16to2019-03-19_19-56-24_1.avi",
+  "crab/2019-03-21_04-11-22to2019-03-21_04-11-31_1.avi",
+  "fish-big/2019-02-22_22-11-57to2019-02-22_22-12-10_1.avi",
+  "fish-big/2019-03-06_22-04-39to2019-03-06_22-04-49_1.avi",
+  "fish-big/2019-03-20_23-54-24to2019-03-20_23-54-35_1.avi",
+  "fish-school/2019-02-21_06-52-52to2019-02-21_06-53-01_1.avi",
+  "fish-school/2019-03-19_17-01-06to2019-03-19_17-01-19_1.avi",
+  "fish-school/2019-03-19_17-07-53to2019-03-19_17-08-34_1.avi",
+  "fish-small-shrimp/2019-02-21_06-50-24to2019-02-21_06-50-40_1.avi",
+  "fish-small-shrimp/2019-03-06_22-46-20to2019-03-06_22-46-32_1.avi",
+  "fish-small-shrimp/2019-03-21_00-29-09to2019-03-21_00-29-17_1.avi",
+  "jellyfish/2019-03-20_03-33-35to2019-03-20_03-33-42_1.avi",
+  "jellyfish/2019-03-20_06-47-19to2019-03-20_06-47-29_1.avi",
+  "jellyfish/2019-03-20_15-15-12to2019-03-20_15-15-19_1.avi"
+ ],
+ "test": [
+  "crab/2019-02-22_22-31-28to2019-02-22_22-31-38_1.avi",
+  "crab/2019-02-22_22-32-01to2019-02-22_22-32-15_1.avi",
+  "crab/2019-03-06_22-11-06to2019-03-06_22-11-17_1.avi",
+  "crab/2019-03-06_22-12-29to2019-03-06_22-12-37_1.avi",
+  "crab/2019-03-19_11-41-37to2019-03-19_11-41-47_1.avi",
+  "crab/2019-03-19_11-42-13to2019-03-19_11-42-21_1.avi",
+  "crab/2019-03-19_13-33-15to2019-03-19_13-33-25_1.avi",
+  "crab/2019-03-19_20-53-30to2019-03-19_20-53-39_1.avi",
+  "crab/2019-03-20_20-08-39to2019-03-20_20-08-48_1.avi",
+  "crab/2019-03-20_20-18-49to2019-03-20_20-18-57_1.avi",
+  "crab/2019-03-21_00-14-36to2019-03-21_00-14-49_1.avi",
+  "crab/2019-03-21_04-10-54to2019-03-21_04-11-06_1.avi",
+  "crab/2019-03-21_07-08-28to2019-03-21_07-08-35_1.avi",
+  "crab/2019-03-21_07-40-40to2019-03-21_07-40-50_1.avi",
+  "fish-big/2019-02-20_19-18-56to2019-02-20_19-19-06_1.avi",
+  "fish-big/2019-02-20_19-19-23to2019-02-20_19-19-40_1.avi",
+  "fish-big/2019-02-20_19-23-53to2019-02-20_19-24-12_1.avi",
+  "fish-big/2019-02-20_19-43-37to2019-02-20_19-43-46_1.avi",
+  "fish-big/2019-02-22_22-19-45to2019-02-22_22-19-53_1.avi",
+  "fish-big/2019-02-22_22-21-06to2019-02-22_22-21-16_1.avi",
+  "fish-big/2019-02-22_22-21-31to2019-02-22_22-21-44_1.avi",
+  "fish-big/2019-02-22_22-22-06to2019-02-22_22-22-14_1.avi",
+  "fish-big/2019-02-22_22-22-16to2019-02-22_22-22-27_1.avi",
+  "fish-big/2019-02-22_23-27-24to2019-02-22_23-27-39_1.avi",
+  "fish-big/2019-02-22_23-28-21to2019-02-22_23-28-34_1.avi",
+  "fish-big/2019-02-22_23-58-37to2019-02-22_23-58-49_1.avi",
+  "fish-big/2019-03-06_22-03-36to2019-03-06_22-04-08_1.avi",
+  "fish-big/2019-03-06_22-27-01to2019-03-06_22-27-14_1.avi",
+  "fish-big/2019-03-07_08-57-30to2019-03-07_08-57-40_1.avi",
+  "fish-big/2019-03-19_11-42-56to2019-03-19_11-43-14_1.avi",
+  "fish-big/2019-03-19_14-02-47to2019-03-19_14-03-00_1.avi",
+  "fish-big/2019-03-19_14-30-38to2019-03-19_14-30-50_1.avi",
+  "fish-big/2019-03-19_18-26-35to2019-03-19_18-26-46_1.avi",
+  "fish-big/2019-03-19_19-30-33to2019-03-19_19-30-45_1.avi",
+  "fish-big/2019-03-20_23-30-18to2019-03-20_23-30-28_1.avi",
+  "fish-big/2019-03-20_23-53-40to2019-03-20_23-53-56_1.avi",
+  "fish-big/2019-03-21_03-21-54to2019-03-21_03-22-09_1.avi",
+  "fish-big/2019-03-21_03-22-18to2019-03-21_03-22-29_1.avi",
+  "fish-big/2019-03-21_03-26-50to2019-03-21_03-27-04_1.avi",
+  "fish-big/2019-03-21_03-27-02to2019-03-21_03-27-17_1.avi",
+  "fish-school/2019-02-21_06-52-16to2019-02-21_06-52-34_1.avi",
+  "fish-school/2019-02-21_06-55-09to2019-02-21_06-55-16_1.avi",
+  "fish-school/2019-02-21_06-56-08to2019-02-21_06-56-28_1.avi",
+  "fish-school/2019-03-19_17-01-23to2019-03-19_17-01-32_1.avi",
+  "fish-school/2019-03-19_17-02-04to2019-03-19_17-02-12_1.avi",
+  "fish-school/2019-03-19_18-01-56to2019-03-19_18-02-13_1.avi",
+  "fish-small-shrimp/2019-02-20_19-01-02to2019-02-20_19-01-13_1.avi",
+  "fish-small-shrimp/2019-02-20_19-40-26to2019-02-20_19-40-35_1.avi",
+  "fish-small-shrimp/2019-02-21_06-36-31to2019-02-21_06-36-39_1.avi",
+  "fish-small-shrimp/2019-02-21_06-50-54to2019-02-21_06-51-01_1.avi",
+  "fish-small-shrimp/2019-02-22_22-18-13to2019-02-22_22-18-20_1.avi",
+  "fish-small-shrimp/2019-02-26_00-44-33to2019-02-26_00-44-47_1.avi",
+  "fish-small-shrimp/2019-03-06_22-00-43to2019-03-06_22-00-51_1.avi",
+  "fish-small-shrimp/2019-03-06_22-01-44to2019-03-06_22-01-52_1.avi",
+  "fish-small-shrimp/2019-03-06_22-16-56to2019-03-06_22-17-10_1.avi",
+  "fish-small-shrimp/2019-03-06_22-24-20to2019-03-06_22-24-31_1.avi",
+  "fish-small-shrimp/2019-03-19_15-42-11to2019-03-19_15-42-25_1.avi",
+  "fish-small-shrimp/2019-03-19_17-02-30to2019-03-19_17-02-42_1.avi",
+  "fish-small-shrimp/2019-03-19_18-15-37to2019-03-19_18-15-45_1.avi",
+  "fish-small-shrimp/2019-03-20_23-43-34to2019-03-20_23-43-42_1.avi",
+  "fish-small-shrimp/2019-03-20_23-44-38to2019-03-20_23-44-46_1.avi",
+  "fish-small-shrimp/2019-03-21_00-26-58to2019-03-21_00-27-06_1.avi",
+  "fish-small-shrimp/2019-03-21_01-41-04to2019-03-21_01-41-16_1.avi",
+  "fish-small-shrimp/2019-03-21_05-01-24to2019-03-21_05-01-31_1.avi",
+  "fish-small-shrimp/2019-03-25_23-17-56to2019-03-25_23-18-04_1.avi",
+  "jellyfish/2019-03-19_22-56-30to2019-03-19_22-56-38_1.avi",
+  "jellyfish/2019-03-20_02-06-34to2019-03-20_02-06-42_1.avi",
+  "jellyfish/2019-03-20_05-40-25to2019-03-20_05-40-33_1.avi",
+  "jellyfish/2019-03-20_06-00-48to2019-03-20_06-00-56_1.avi",
+  "jellyfish/2019-03-20_06-06-02to2019-03-20_06-06-09_1.avi",
+  "jellyfish/2019-03-20_10-50-55to2019-03-20_10-51-03_1.avi",
+  "jellyfish/2019-03-20_11-11-18to2019-03-20_11-11-25_1.avi",
+  "jellyfish/2019-03-20_11-52-23to2019-03-20_11-52-31_1.avi",
+  "jellyfish/2019-03-21_00-58-45to2019-03-21_00-58-55_1.avi"
+ ],
+ "why": "Dev is the 15 clips uie_bench used for its development (3 per category, listed in uie_bench runs/2026-12-17-warp-brackish-15clips.clips.txt), so the clips whose frames have been looked at stay development; the other 74 are held out, all 5 categories in both.",
+ "dev_list_source": {
+  "repo": "uie_bench",
+  "commit": "9967cf14ae3458a43d13c34a65c840c50420db69",
+  "file": "runs/2026-12-17-warp-brackish-15clips.clips.txt",
+  "sha256": "7f6f1be5609d446e1ca963eeb02e33310dbd0aa2bcdad0968aee44613ddcd8f2"
+ },
+ "not_used": "Brackish's own train/valid/test lists (train.txt, valid.txt, test.txt) split frames for detection; this study splits by clip.",
+ "prior_use": "uie_bench: all of Brackish was development data there; its 15 dev clips were run through its enhancers (warping error).",
+ "metadata_seen_before_split": "Clip file names, container metadata (size, rate, frame count) and hashes, this session.",
+ "per_category": {
+  "crab": {
+   "dev": 3,
+   "test": 14,
+   "dev_s": 25.67,
+   "test_s": 138.34
+  },
+  "fish-big": {
+   "dev": 3,
+   "test": 26,
+   "dev_s": 35.2,
+   "test_s": 349.15
+  },
+  "fish-school": {
+   "dev": 3,
+   "test": 6,
+   "dev_s": 62.07,
+   "test_s": 79.0
+  },
+  "fish-small-shrimp": {
+   "dev": 3,
+   "test": 19,
+   "dev_s": 35.4,
+   "test_s": 183.93
+  },
+  "jellyfish": {
+   "dev": 3,
+   "test": 9,
+   "dev_s": 24.53,
+   "test_s": 72.32
+  }
+ },
+ "clips": {
+  "crab/2019-02-22_22-31-28to2019-02-22_22-31-38_1.avi": {
+   "split": "test",
+   "category": "crab",
+   "size": [
+    1920,
+    1080
+   ],
+   "fps": 15.0,
+   "frames": 145,
+   "duration_s": 9.667,
+   "codec": "mpeg4",
+   "sha256": "21b5c69f2265e45a2545e2920d64239a8c28c203abbf6a060c0eee6f5fbb887b"
+  },
+  "crab/2019-02-22_22-32-01to2019-02-22_22-32-15_1.avi": {
+   "split": "test",
+   "category": "crab",
+   "size": [
+    1920,
+    1080
+   ],
+   "fps": 15.0,
+   "frames": 210,
+   "duration_s": 14.0,
+   "codec": "mpeg4",
+   "sha256": "ecd7a2592bb78a0c7ba4493acc59920330a9d7191068c1d19e51e705045294ce"
+  },
+  "crab/2019-03-06_22-01-00to2019-03-06_22-01-09_1.avi": {
+   "split": "dev",
+   "category": "crab",
+   "size": [
+    1920,
+    1080
+   ],
+   "fps": 15.0,
+   "frames": 130,
+   "duration_s": 8.667,
+   "codec": "mpeg4",
+   "sha256": "a438ee3415759836300e80b32c53675c70e1fcb4c0368cd721980924f0f76f40"
+  },
+  "crab/2019-03-06_22-11-06to2019-03-06_22-11-17_1.avi": {
+   "split": "test",
+   "category": "crab",
+   "size": [
+    1920,
+    1080
+   ],
+   "fps": 15.0,
+   "frames": 164,
+   "duration_s": 10.933,
+   "codec": "mpeg4",
+   "sha256": "8afa707a01c37b5ca0f513b41384b8a1480c8845adac5ec6020725528405c2eb"
+  },
+  "crab/2019-03-06_22-12-29to2019-03-06_22-12-37_1.avi": {
+   "split": "test",
+   "category": "crab",
+   "size": [
+    1920,
+    1080
+   ],
+   "fps": 15.0,
+   "frames": 115,
+   "duration_s": 7.667,
+   "codec": "mpeg4",
+   "sha256": "77c1d0ea4a0e1c88ddb7c31fbe5fe6b6e66d7291f581c0f9c1f553e0e9d1e6d7"
+  },
+  "crab/2019-03-19_11-41-37to2019-03-19_11-41-47_1.avi": {
+   "split": "test",
+   "category": "crab",
+   "size": [
+    1920,
+    1080
+   ],
+   "fps": 15.0,
+   "frames": 154,
+   "duration_s": 10.267,
+   "codec": "mpeg4",
+   "sha256": "a415b2cb9823cdc26d21dcc8d5b832179948386097dc16d9c2b4f2b3ac8672fa"
+  },
+  "crab/2019-03-19_11-42-13to2019-03-19_11-42-21_1.avi": {
+   "split": "test",
+   "category": "crab",
+   "size": [
+    1920,
+    1080
+   ],
+   "fps": 15.0,
+   "frames": 123,
+   "duration_s": 8.2,
+   "codec": "mpeg4",
+   "sha256": "5c3590291e3f10e1eb6acdcdc00b681834477dc405f69131de3dd81dd00f858b"
+  },
+  "crab/2019-03-19_13-33-15to2019-03-19_13-33-25_1.avi": {
+   "split": "test",
+   "category": "crab",
+   "size": [
+    1920,
+    1080
+   ],
+   "fps": 15.0,
+   "frames": 162,
+   "duration_s": 10.8,
+   "codec": "mpeg4",
+   "sha256": "a925d25a110529417c621671dab05bd697fcced5f8b04dcad2ff7fa1edf952f6"
+  },
+  "crab/2019-03-19_19-56-16to2019-03-19_19-56-24_1.avi": {
+   "split": "dev",
+   "category": "crab",
+   "size": [
+    1920,
+    1080
+   ],
+   "fps": 15.0,
+   "frames": 116,
+   "duration_s": 7.733,
+   "codec": "mpeg4",
+   "sha256": "9244a0504a44733d38e40b9bd542698e4feaaae75fb83451374794ba212f5f05"
+  },
+  "crab/2019-03-19_20-53-30to2019-03-19_20-53-39_1.avi": {
+   "split": "test",
+   "category": "crab",
+   "size": [
+    1920,
+    1080
+   ],
+   "fps": 15.0,
+   "frames": 131,
+   "duration_s": 8.733,
+   "codec": "mpeg4",
+   "sha256": "81dab6ab0562dc3adbaea1e3931b4c9c0ba0fada663097445ab51c5b9963802a"
+  },
+  "crab/2019-03-20_20-08-39to2019-03-20_20-08-48_1.avi": {
+   "split": "test",
+   "category": "crab",
+   "size": [
+    1920,
+    1080
+   ],
+   "fps": 15.0,
+   "frames": 125,
+   "duration_s": 8.333,
+   "codec": "mpeg4",
+   "sha256": "1bcedc5134ec6483e66fa2913914a63c53a3474337a6f10a2150087729c3ea89"
+  },
+  "crab/2019-03-20_20-18-49to2019-03-20_20-18-57_1.avi": {
+   "split": "test",
+   "category": "crab",
+   "size": [
+    1920,
+    1080
+   ],
+   "fps": 15.0,
+   "frames": 120,
+   "duration_s": 8.0,
+   "codec": "mpeg4",
+   "sha256": "f3c24113d804ea1edf5ae3fa2eec11a0e8c4e9660b740a6ed37b6cd00527d755"
+  },
+  "crab/2019-03-21_00-14-36to2019-03-21_00-14-49_1.avi": {
+   "split": "test",
+   "category": "crab",
+   "size": [
+    1920,
+    1080
+   ],
+   "fps": 15.0,
+   "frames": 190,
+   "duration_s": 12.667,
+   "codec": "mpeg4",
+   "sha256": "953850a2e1f92f0b9e54302f3d9b6121d8ad0ae4e8c35a0076690e8fff87d669"
+  },
+  "crab/2019-03-21_04-10-54to2019-03-21_04-11-06_1.avi": {
+   "split": "test",
+   "category": "crab",
+   "size": [
+    1920,
+    1080
+   ],
+   "fps": 15.0,
+   "frames": 183,
+   "duration_s": 12.2,
+   "codec": "mpeg4",
+   "sha256": "390363bf4e00ec92a0307e3f1d20217d169705cac029e00e3df339efe8e6662e"
+  },
+  "crab/2019-03-21_04-11-22to2019-03-21_04-11-31_1.avi": {
+   "split": "dev",
+   "category": "crab",
+   "size": [
+    1920,
+    1080
+   ],
+   "fps": 15.0,
+   "frames": 139,
+   "duration_s": 9.267,
+   "codec": "mpeg4",
+   "sha256": "1021968c4691e62d3786370487387fc17a8c5e48a7554a5a3dbdbaf0c01ea137"
+  },
+  "crab/2019-03-21_07-08-28to2019-03-21_07-08-35_1.avi": {
+   "split": "test",
+   "category": "crab",
+   "size": [
+    1920,
+    1080
+   ],
+   "fps": 15.0,
+   "frames": 114,
+   "duration_s": 7.6,
+   "codec": "mpeg4",
+   "sha256": "2228712be5326211b51363cc0a90f447469ad7a4557f72217b7fd62f0f4bf80b"
+  },
+  "crab/2019-03-21_07-40-40to2019-03-21_07-40-50_1.avi": {
+   "split": "test",
+   "category": "crab",
+   "size": [
+    1920,
+    1080
+   ],
+   "fps": 15.0,
+   "frames": 139,
+   "duration_s": 9.267,
+   "codec": "mpeg4",
+   "sha256": "e8f5d79f180b7a5dc3ca5715ef377c26f94f0ccadbd0f7fc6b47468ca09c1b7c"
+  },
+  "fish-big/2019-02-20_19-18-56to2019-02-20_19-19-06_1.avi": {
+   "split": "test",
+   "category": "fish-big",
+   "size": [
+    1920,
+    1080
+   ],
+   "fps": 15.0,
+   "frames": 142,
+   "duration_s": 9.467,
+   "codec": "mpeg4",
+   "sha256": "fac5c52079e88de0b45e574ecaf18c4e6d488b11045eb2db37b0debf0349ef11"
+  },
+  "fish-big/2019-02-20_19-19-23to2019-02-20_19-19-40_1.avi": {
+   "split": "test",
+   "category": "fish-big",
+   "size": [
+    1920,
+    1080
+   ],
+   "fps": 15.0,
+   "frames": 263,
+   "duration_s": 17.533,
+   "codec": "mpeg4",
+   "sha256": "f9cde8194887af2a46a930338f4d7a185f41233720cacbdbac8a94be083a2d72"
+  },
+  "fish-big/2019-02-20_19-23-53to2019-02-20_19-24-12_1.avi": {
+   "split": "test",
+   "category": "fish-big",
+   "size": [
+    1920,
+    1080
+   ],
+   "fps": 15.0,
+   "frames": 298,
+   "duration_s": 19.867,
+   "codec": "mpeg4",
+   "sha256": "ca64e97798e19b40c54823ea7c9f176bfaf4545b9a2a943b752a68fcaa154a96"
+  },
+  "fish-big/2019-02-20_19-43-37to2019-02-20_19-43-46_1.avi": {
+   "split": "test",
+   "category": "fish-big",
+   "size": [
+    1920,
+    1080
+   ],
+   "fps": 15.0,
+   "frames": 130,
+   "duration_s": 8.667,
+   "codec": "mpeg4",
+   "sha256": "45f2f95e483bed52751d0817823b1e833ec8b34f31e3c6c1847d1ae0ce5225b9"
+  },
+  "fish-big/2019-02-22_22-11-57to2019-02-22_22-12-10_1.avi": {
+   "split": "dev",
+   "category": "fish-big",
+   "size": [
+    1920,
+    1080
+   ],
+   "fps": 15.0,
+   "frames": 195,
+   "duration_s": 13.0,
+   "codec": "mpeg4",
+   "sha256": "fc9d20d9a20c23108a759f78aa0594b546ffcd639d1188d0a49e37ac841b3d71"
+  },
+  "fish-big/2019-02-22_22-19-45to2019-02-22_22-19-53_1.avi": {
+   "split": "test",
+   "category": "fish-big",
+   "size": [
+    1920,
+    1080
+   ],
+   "fps": 15.0,
+   "frames": 121,
+   "duration_s": 8.067,
+   "codec": "mpeg4",
+   "sha256": "985b22ac763c4e005c604202c094f8a54d297ff0eba92d245a07e37ed0128691"
+  },
+  "fish-big/2019-02-22_22-21-06to2019-02-22_22-21-16_1.avi": {
+   "split": "test",
+   "category": "fish-big",
+   "size": [
+    1920,
+    1080
+   ],
+   "fps": 15.0,
+   "frames": 154,
+   "duration_s": 10.267,
+   "codec": "mpeg4",
+   "sha256": "6452f8512b57d2555be738b4739d752abbd716d916bc8698a3c852cc50f40027"
+  },
+  "fish-big/2019-02-22_22-21-31to2019-02-22_22-21-44_1.avi": {
+   "split": "test",
+   "category": "fish-big",
+   "size": [
+    1920,
+    1080
+   ],
+   "fps": 15.0,
+   "frames": 202,
+   "duration_s": 13.467,
+   "codec": "mpeg4",
+   "sha256": "dd25d9de0de9831887276879235325d70a8f0f3c680a3c75218fdae9a0df8abc"
+  },
+  "fish-big/2019-02-22_22-22-06to2019-02-22_22-22-14_1.avi": {
+   "split": "test",
+   "category": "fish-big",
+   "size": [
+    1920,
+    1080
+   ],
+   "fps": 15.0,
+   "frames": 126,
+   "duration_s": 8.4,
+   "codec": "mpeg4",
+   "sha256": "4b68faeb29b6f392aff2ea53bf2e89e0912a17fe9eac8d1657ad2b3a67dfed9f"
+  },
+  "fish-big/2019-02-22_22-22-16to2019-02-22_22-22-27_1.avi": {
+   "split": "test",
+   "category": "fish-big",
+   "size": [
+    1920,
+    1080
+   ],
+   "fps": 15.0,
+   "frames": 164,
+   "duration_s": 10.933,
+   "codec": "mpeg4",
+   "sha256": "286669a33ae3797a99cfd7c9c7f13004ae5316a42e47a52bcd6d9002a95b3a5c"
+  },
+  "fish-big/2019-02-22_23-27-24to2019-02-22_23-27-39_1.avi": {
+   "split": "test",
+   "category": "fish-big",
+   "size": [
+    1920,
+    1080
+   ],
+   "fps": 15.0,
+   "frames": 222,
+   "duration_s": 14.8,
+   "codec": "mpeg4",
+   "sha256": "0a129b98855d5b64255612a468f4c9c740a0b3c36f896f9ba2241c7510f717b9"
+  },
+  "fish-big/2019-02-22_23-28-21to2019-02-22_23-28-34_1.avi": {
+   "split": "test",
+   "category": "fish-big",
+   "size": [
+    1920,
+    1080
+   ],
+   "fps": 15.0,
+   "frames": 199,
+   "duration_s": 13.267,
+   "codec": "mpeg4",
+   "sha256": "5e8401409d2b5cd9ea133d95fa1fb5da23a40ec5fbfd2d4c227ef0bf67c7d8f5"
+  },
+  "fish-big/2019-02-22_23-58-37to2019-02-22_23-58-49_1.avi": {
+   "split": "test",
+   "category": "fish-big",
+   "size": [
+    1920,
+    1080
+   ],
+   "fps": 15.0,
+   "frames": 182,
+   "duration_s": 12.133,
+   "codec": "mpeg4",
+   "sha256": "822b0906ad3fa55a8c016f4fa71c1fe433a2b48e231868f66bdb7f0c0541fb74"
+  },
+  "fish-big/2019-03-06_22-03-36to2019-03-06_22-04-08_1.avi": {
+   "split": "test",
+   "category": "fish-big",
+   "size": [
+    1920,
+    1080
+   ],
+   "fps": 15.0,
+   "frames": 487,
+   "duration_s": 32.467,
+   "codec": "mpeg4",
+   "sha256": "4010f906633c10405233bc22cfcfa6b49d826ee12886d35adae76d2d49b8b366"
+  },
+  "fish-big/2019-03-06_22-04-39to2019-03-06_22-04-49_1.avi": {
+   "split": "dev",
+   "category": "fish-big",
+   "size": [
+    1920,
+    1080
+   ],
+   "fps": 15.0,
+   "frames": 158,
+   "duration_s": 10.533,
+   "codec": "mpeg4",
+   "sha256": "bae85f5d9fe96067d2b66a330a3cf896dfaaacb0724454213223c43573e89662"
+  },
+  "fish-big/2019-03-06_22-27-01to2019-03-06_22-27-14_1.avi": {
+   "split": "test",
+   "category": "fish-big",
+   "size": [
+    1920,
+    1080
+   ],
+   "fps": 15.0,
+   "frames": 190,
+   "duration_s": 12.667,
+   "codec": "mpeg4",
+   "sha256": "14e04d009f98616e229f5c3728e7c344fdbdb2b50c701ba0bede79770b89fff3"
+  },
+  "fish-big/2019-03-07_08-57-30to2019-03-07_08-57-40_1.avi": {
+   "split": "test",
+   "category": "fish-big",
+   "size": [
+    1920,
+    1080
+   ],
+   "fps": 15.0,
+   "frames": 149,
+   "duration_s": 9.933,
+   "codec": "mpeg4",
+   "sha256": "ce6eb57b655a926542b9d7dd9783150602aa35f27d8ea1f341155e6ddc629575"
+  },
+  "fish-big/2019-03-19_11-42-56to2019-03-19_11-43-14_1.avi": {
+   "split": "test",
+   "category": "fish-big",
+   "size": [
+    1920,
+    1080
+   ],
+   "fps": 15.0,
+   "frames": 267,
+   "duration_s": 17.8,
+   "codec": "mpeg4",
+   "sha256": "fc4746adb7e1a2100b915cebc4c1bbc5cad0b6798655723534d29741ad98b3a4"
+  },
+  "fish-big/2019-03-19_14-02-47to2019-03-19_14-03-00_1.avi": {
+   "split": "test",
+   "category": "fish-big",
+   "size": [
+    1920,
+    1080
+   ],
+   "fps": 15.0,
+   "frames": 200,
+   "duration_s": 13.333,
+   "codec": "mpeg4",
+   "sha256": "168b0ec66632fe5e68e16ae67399190f8bd0723869854b81eb3c7cea3d33b113"
+  },
+  "fish-big/2019-03-19_14-30-38to2019-03-19_14-30-50_1.avi": {
+   "split": "test",
+   "category": "fish-big",
+   "size": [
+    1920,
+    1080
+   ],
+   "fps": 15.0,
+   "frames": 179,
+   "duration_s": 11.933,
+   "codec": "mpeg4",
+   "sha256": "342a6131e017a015582beeda917bb4c4fe4c10a5a23b7dc85b56783aee3d7271"
+  },
+  "fish-big/2019-03-19_18-26-35to2019-03-19_18-26-46_1.avi": {
+   "split": "test",
+   "category": "fish-big",
+   "size": [
+    1920,
+    1080
+   ],
+   "fps": 15.0,
+   "frames": 162,
+   "duration_s": 10.8,
+   "codec": "mpeg4",
+   "sha256": "c68ad19974ad37909627821203dc23ab843740616a62c4ca6ef5655a9227ceb5"
+  },
+  "fish-big/2019-03-19_19-30-33to2019-03-19_19-30-45_1.avi": {
+   "split": "test",
+   "category": "fish-big",
+   "size": [
+    1920,
+    1080
+   ],
+   "fps": 15.0,
+   "frames": 185,
+   "duration_s": 12.333,
+   "codec": "mpeg4",
+   "sha256": "c3a8ac51e19a1f246d50c8b3c6ef2660bc001c398e0e7a324081143b611b4600"
+  },
+  "fish-big/2019-03-20_23-30-18to2019-03-20_23-30-28_1.avi": {
+   "split": "test",
+   "category": "fish-big",
+   "size": [
+    1920,
+    1080
+   ],
+   "fps": 15.0,
+   "frames": 145,
+   "duration_s": 9.667,
+   "codec": "mpeg4",
+   "sha256": "2d7c826199834a2a7529ef076116c2310342cdc365daab0fc4352e1706df5e23"
+  },
+  "fish-big/2019-03-20_23-53-40to2019-03-20_23-53-56_1.avi": {
+   "split": "test",
+   "category": "fish-big",
+   "size": [
+    1920,
+    1080
+   ],
+   "fps": 15.0,
+   "frames": 238,
+   "duration_s": 15.867,
+   "codec": "mpeg4",
+   "sha256": "8c65126d6cd4f9db241222c493f87dda25286e4ecff958d8282b667ffb643860"
+  },
+  "fish-big/2019-03-20_23-54-24to2019-03-20_23-54-35_1.avi": {
+   "split": "dev",
+   "category": "fish-big",
+   "size": [
+    1920,
+    1080
+   ],
+   "fps": 15.0,
+   "frames": 175,
+   "duration_s": 11.667,
+   "codec": "mpeg4",
+   "sha256": "c173b4dd6d46b4527bd4c46dd9e9c7a57d5430f7d62baa870a9a0366c6ada50c"
+  },
+  "fish-big/2019-03-21_03-21-54to2019-03-21_03-22-09_1.avi": {
+   "split": "test",
+   "category": "fish-big",
+   "size": [
+    1920,
+    1080
+   ],
+   "fps": 15.0,
+   "frames": 228,
+   "duration_s": 15.2,
+   "codec": "mpeg4",
+   "sha256": "a0f576133b859075b8827909b97233f30993dd25fb784d8052f8b3564e388d8a"
+  },
+  "fish-big/2019-03-21_03-22-18to2019-03-21_03-22-29_1.avi": {
+   "split": "test",
+   "category": "fish-big",
+   "size": [
+    1920,
+    1080
+   ],
+   "fps": 15.0,
+   "frames": 168,
+   "duration_s": 11.2,
+   "codec": "mpeg4",
+   "sha256": "aa525fe9c359625ecd997df97e8f845e1a89ac5554fdb40297472242241b2adc"
+  },
+  "fish-big/2019-03-21_03-26-50to2019-03-21_03-27-04_1.avi": {
+   "split": "test",
+   "category": "fish-big",
+   "size": [
+    1920,
+    1080
+   ],
+   "fps": 15.0,
+   "frames": 210,
+   "duration_s": 14.0,
+   "codec": "mpeg4",
+   "sha256": "491127eb0d1d3b0939e9594f9e2877148e5fd4b6e578f86a396584b3aba381d3"
+  },
+  "fish-big/2019-03-21_03-27-02to2019-03-21_03-27-17_1.avi": {
+   "split": "test",
+   "category": "fish-big",
+   "size": [
+    1920,
+    1080
+   ],
+   "fps": 15.0,
+   "frames": 226,
+   "duration_s": 15.067,
+   "codec": "mpeg4",
+   "sha256": "0033a4e82c0b4070ee1caaf126206341dc6159d8503ef0664eb445d229755152"
+  },
+  "fish-school/2019-02-21_06-52-16to2019-02-21_06-52-34_1.avi": {
+   "split": "test",
+   "category": "fish-school",
+   "size": [
+    1920,
+    1080
+   ],
+   "fps": 15.0,
+   "frames": 269,
+   "duration_s": 17.933,
+   "codec": "mpeg4",
+   "sha256": "9ec1ee779419c87242b00b96c1b21dc8edaf6db611fbf8a7eb5640d9e4956408"
+  },
+  "fish-school/2019-02-21_06-52-52to2019-02-21_06-53-01_1.avi": {
+   "split": "dev",
+   "category": "fish-school",
+   "size": [
+    1920,
+    1080
+   ],
+   "fps": 15.0,
+   "frames": 127,
+   "duration_s": 8.467,
+   "codec": "mpeg4",
+   "sha256": "00b09a31f9b32fe10b59476ed109a9e176961cd97e922ba91a2efab72d511f8f"
+  },
+  "fish-school/2019-02-21_06-55-09to2019-02-21_06-55-16_1.avi": {
+   "split": "test",
+   "category": "fish-school",
+   "size": [
+    1920,
+    1080
+   ],
+   "fps": 15.0,
+   "frames": 107,
+   "duration_s": 7.133,
+   "codec": "mpeg4",
+   "sha256": "e7e93ca02ba4887f5e5a2334f1984c33462749415303c853c497f6c7eaf7ef66"
+  },
+  "fish-school/2019-02-21_06-56-08to2019-02-21_06-56-28_1.avi": {
+   "split": "test",
+   "category": "fish-school",
+   "size": [
+    1920,
+    1080
+   ],
+   "fps": 15.0,
+   "frames": 301,
+   "duration_s": 20.067,
+   "codec": "mpeg4",
+   "sha256": "af636cad20025ee717173ab7df2fbeb21c84eb4fc05b970b2c9351cd1f51cb0d"
+  },
+  "fish-school/2019-03-19_17-01-06to2019-03-19_17-01-19_1.avi": {
+   "split": "dev",
+   "category": "fish-school",
+   "size": [
+    1920,
+    1080
+   ],
+   "fps": 15.0,
+   "frames": 194,
+   "duration_s": 12.933,
+   "codec": "mpeg4",
+   "sha256": "b8317790a81a7d9f22ca92372bdf11374b92552ff2565577c8fe19ffa4ba86f9"
+  },
+  "fish-school/2019-03-19_17-01-23to2019-03-19_17-01-32_1.avi": {
+   "split": "test",
+   "category": "fish-school",
+   "size": [
+    1920,
+    1080
+   ],
+   "fps": 15.0,
+   "frames": 132,
+   "duration_s": 8.8,
+   "codec": "mpeg4",
+   "sha256": "3edc204a4e64bf1ee4f248c4321d623f52fbe8c84d35b0c47e60def3f0a72fe3"
+  },
+  "fish-school/2019-03-19_17-02-04to2019-03-19_17-02-12_1.avi": {
+   "split": "test",
+   "category": "fish-school",
+   "size": [
+    1920,
+    1080
+   ],
+   "fps": 15.0,
+   "frames": 120,
+   "duration_s": 8.0,
+   "codec": "mpeg4",
+   "sha256": "0acee69d22a3cce0c75239e2183c84b8283cb739323932c3aef4a87550ebdd93"
+  },
+  "fish-school/2019-03-19_17-07-53to2019-03-19_17-08-34_1.avi": {
+   "split": "dev",
+   "category": "fish-school",
+   "size": [
+    1920,
+    1080
+   ],
+   "fps": 15.0,
+   "frames": 610,
+   "duration_s": 40.667,
+   "codec": "mpeg4",
+   "sha256": "99328d248dec9a3a7092acfca64f382f2a565faceb95946ec2a19bb16919dda6"
+  },
+  "fish-school/2019-03-19_18-01-56to2019-03-19_18-02-13_1.avi": {
+   "split": "test",
+   "category": "fish-school",
+   "size": [
+    1920,
+    1080
+   ],
+   "fps": 15.0,
+   "frames": 256,
+   "duration_s": 17.067,
+   "codec": "mpeg4",
+   "sha256": "66e20b15f90c0759f41008feb14ff16edb943775733607a8a26e3cca3f56b4e3"
+  },
+  "fish-small-shrimp/2019-02-20_19-01-02to2019-02-20_19-01-13_1.avi": {
+   "split": "test",
+   "category": "fish-small-shrimp",
+   "size": [
+    1920,
+    1080
+   ],
+   "fps": 15.0,
+   "frames": 171,
+   "duration_s": 11.4,
+   "codec": "mpeg4",
+   "sha256": "d6dcee45ba30faa43bcce1a0d731d3d985d58619f12e63607fe379a7b585914c"
+  },
+  "fish-small-shrimp/2019-02-20_19-40-26to2019-02-20_19-40-35_1.avi": {
+   "split": "test",
+   "category": "fish-small-shrimp",
+   "size": [
+    1920,
+    1080
+   ],
+   "fps": 15.0,
+   "frames": 140,
+   "duration_s": 9.333,
+   "codec": "mpeg4",
+   "sha256": "b7eee9580bfc49f8bb6815d2f9a862a4bc5b5376b6ba63201da5b6a1cb3edf9f"
+  },
+  "fish-small-shrimp/2019-02-21_06-36-31to2019-02-21_06-36-39_1.avi": {
+   "split": "test",
+   "category": "fish-small-shrimp",
+   "size": [
+    1920,
+    1080
+   ],
+   "fps": 15.0,
+   "frames": 120,
+   "duration_s": 8.0,
+   "codec": "mpeg4",
+   "sha256": "beb75570ae96bf2beeb0eb8f32e0e3b8a3ae0bfd10db4b15080d876c11944c62"
+  },
+  "fish-small-shrimp/2019-02-21_06-50-24to2019-02-21_06-50-40_1.avi": {
+   "split": "dev",
+   "category": "fish-small-shrimp",
+   "size": [
+    1920,
+    1080
+   ],
+   "fps": 15.0,
+   "frames": 239,
+   "duration_s": 15.933,
+   "codec": "mpeg4",
+   "sha256": "b4444d7b43e6a6f112ac2ec7cf64941f36b99f362f4251a95c91efb72c940b0b"
+  },
+  "fish-small-shrimp/2019-02-21_06-50-54to2019-02-21_06-51-01_1.avi": {
+   "split": "test",
+   "category": "fish-small-shrimp",
+   "size": [
+    1920,
+    1080
+   ],
+   "fps": 15.0,
+   "frames": 107,
+   "duration_s": 7.133,
+   "codec": "mpeg4",
+   "sha256": "9fd89a679a1fcae01f8162df95a51204b7beeccc9af37024f099491553f5ed4d"
+  },
+  "fish-small-shrimp/2019-02-22_22-18-13to2019-02-22_22-18-20_1.avi": {
+   "split": "test",
+   "category": "fish-small-shrimp",
+   "size": [
+    1920,
+    1080
+   ],
+   "fps": 15.0,
+   "frames": 111,
+   "duration_s": 7.4,
+   "codec": "mpeg4",
+   "sha256": "8a00dd3919e4363e2e479fab40e714a18bbb2396ded58ff20fd9285ff54e49d2"
+  },
+  "fish-small-shrimp/2019-02-26_00-44-33to2019-02-26_00-44-47_1.avi": {
+   "split": "test",
+   "category": "fish-small-shrimp",
+   "size": [
+    1920,
+    1080
+   ],
+   "fps": 15.0,
+   "frames": 212,
+   "duration_s": 14.133,
+   "codec": "mpeg4",
+   "sha256": "5fbd6141c348f342d065a3540a14249e40a9a5b85276f8e033a88c1cdd64cd1b"
+  },
+  "fish-small-shrimp/2019-03-06_22-00-43to2019-03-06_22-00-51_1.avi": {
+   "split": "test",
+   "category": "fish-small-shrimp",
+   "size": [
+    1920,
+    1080
+   ],
+   "fps": 15.0,
+   "frames": 116,
+   "duration_s": 7.733,
+   "codec": "mpeg4",
+   "sha256": "3da5ff4564bd9f454d42648607c983520376e8d8af3581bcd51e0671f3eedf2e"
+  },
+  "fish-small-shrimp/2019-03-06_22-01-44to2019-03-06_22-01-52_1.avi": {
+   "split": "test",
+   "category": "fish-small-shrimp",
+   "size": [
+    1920,
+    1080
+   ],
+   "fps": 15.0,
+   "frames": 122,
+   "duration_s": 8.133,
+   "codec": "mpeg4",
+   "sha256": "06ff1fbd44418fc9b1beb3cb43a62913f141397dbfbeb9d7621cc2078d2987f6"
+  },
+  "fish-small-shrimp/2019-03-06_22-16-56to2019-03-06_22-17-10_1.avi": {
+   "split": "test",
+   "category": "fish-small-shrimp",
+   "size": [
+    1920,
+    1080
+   ],
+   "fps": 15.0,
+   "frames": 205,
+   "duration_s": 13.667,
+   "codec": "mpeg4",
+   "sha256": "7c0c19e49a839c955bcf6e02f07a5a56192a081237048c513ee54fb59e93766a"
+  },
+  "fish-small-shrimp/2019-03-06_22-24-20to2019-03-06_22-24-31_1.avi": {
+   "split": "test",
+   "category": "fish-small-shrimp",
+   "size": [
+    1920,
+    1080
+   ],
+   "fps": 15.0,
+   "frames": 171,
+   "duration_s": 11.4,
+   "codec": "mpeg4",
+   "sha256": "04cc61afd7cf14c9c495bf7871fd5886e10ae2a43e5c57d07d3b91f3a8bcc3c2"
+  },
+  "fish-small-shrimp/2019-03-06_22-46-20to2019-03-06_22-46-32_1.avi": {
+   "split": "dev",
+   "category": "fish-small-shrimp",
+   "size": [
+    1920,
+    1080
+   ],
+   "fps": 15.0,
+   "frames": 181,
+   "duration_s": 12.067,
+   "codec": "mpeg4",
+   "sha256": "615dabf840d87993fc8eca2c52fc43472e62151128edf1a0566b23cb6e2bec9c"
+  },
+  "fish-small-shrimp/2019-03-19_15-42-11to2019-03-19_15-42-25_1.avi": {
+   "split": "test",
+   "category": "fish-small-shrimp",
+   "size": [
+    1920,
+    1080
+   ],
+   "fps": 15.0,
+   "frames": 202,
+   "duration_s": 13.467,
+   "codec": "mpeg4",
+   "sha256": "da4570e588a34efca74b60678f34a810c3e264052fc0150d9b116d7176b1b5ea"
+  },
+  "fish-small-shrimp/2019-03-19_17-02-30to2019-03-19_17-02-42_1.avi": {
+   "split": "test",
+   "category": "fish-small-shrimp",
+   "size": [
+    1920,
+    1080
+   ],
+   "fps": 15.0,
+   "frames": 183,
+   "duration_s": 12.2,
+   "codec": "mpeg4",
+   "sha256": "26179ae2b7c4ad7adc552000136a0f1eaea17c856b52fbe17bcbf04925c1ef5e"
+  },
+  "fish-small-shrimp/2019-03-19_18-15-37to2019-03-19_18-15-45_1.avi": {
+   "split": "test",
+   "category": "fish-small-shrimp",
+   "size": [
+    1920,
+    1080
+   ],
+   "fps": 15.0,
+   "frames": 131,
+   "duration_s": 8.733,
+   "codec": "mpeg4",
+   "sha256": "4fcc9f28b00ec06f2c3f0c0a1de3ef96f7d414ad3c42503fe261db28f3218252"
+  },
+  "fish-small-shrimp/2019-03-20_23-43-34to2019-03-20_23-43-42_1.avi": {
+   "split": "test",
+   "category": "fish-small-shrimp",
+   "size": [
+    1920,
+    1080
+   ],
+   "fps": 15.0,
+   "frames": 121,
+   "duration_s": 8.067,
+   "codec": "mpeg4",
+   "sha256": "e0bdcf834d8a0ebd83768aa2d9daf2b7464c8876e7ca4f59bbb4a9d16f088b67"
+  },
+  "fish-small-shrimp/2019-03-20_23-44-38to2019-03-20_23-44-46_1.avi": {
+   "split": "test",
+   "category": "fish-small-shrimp",
+   "size": [
+    1920,
+    1080
+   ],
+   "fps": 15.0,
+   "frames": 121,
+   "duration_s": 8.067,
+   "codec": "mpeg4",
+   "sha256": "2508a25a399a88d6ff01ff683ad38a93abb4a68944987bdf2735034c8c2b34b1"
+  },
+  "fish-small-shrimp/2019-03-21_00-26-58to2019-03-21_00-27-06_1.avi": {
+   "split": "test",
+   "category": "fish-small-shrimp",
+   "size": [
+    1920,
+    1080
+   ],
+   "fps": 15.0,
+   "frames": 112,
+   "duration_s": 7.467,
+   "codec": "mpeg4",
+   "sha256": "bbef70f77331038ad1931285441264738b37b76d1ebf32bcb156a098af3aac2b"
+  },
+  "fish-small-shrimp/2019-03-21_00-29-09to2019-03-21_00-29-17_1.avi": {
+   "split": "dev",
+   "category": "fish-small-shrimp",
+   "size": [
+    1920,
+    1080
+   ],
+   "fps": 15.0,
+   "frames": 111,
+   "duration_s": 7.4,
+   "codec": "mpeg4",
+   "sha256": "6dbc11a5f23978fa1d137e77a6198239e8689893f9bc6bba85380cb0af5e4010"
+  },
+  "fish-small-shrimp/2019-03-21_01-41-04to2019-03-21_01-41-16_1.avi": {
+   "split": "test",
+   "category": "fish-small-shrimp",
+   "size": [
+    1920,
+    1080
+   ],
+   "fps": 15.0,
+   "frames": 192,
+   "duration_s": 12.8,
+   "codec": "mpeg4",
+   "sha256": "c1163493d0ca010291b2fe67b35f7e4522fdf807faff89609c69dabad0326772"
+  },
+  "fish-small-shrimp/2019-03-21_05-01-24to2019-03-21_05-01-31_1.avi": {
+   "split": "test",
+   "category": "fish-small-shrimp",
+   "size": [
+    1920,
+    1080
+   ],
+   "fps": 15.0,
+   "frames": 110,
+   "duration_s": 7.333,
+   "codec": "mpeg4",
+   "sha256": "5cc746b38de8f2b4af7bc9bdaea26a4b3fd1e5506113658caa311e6ada91e9ce"
+  },
+  "fish-small-shrimp/2019-03-25_23-17-56to2019-03-25_23-18-04_1.avi": {
+   "split": "test",
+   "category": "fish-small-shrimp",
+   "size": [
+    1920,
+    1080
+   ],
+   "fps": 15.0,
+   "frames": 112,
+   "duration_s": 7.467,
+   "codec": "mpeg4",
+   "sha256": "7327e26042cc5519696ef8f3a22f7f973ecdeff813fee6c4c219388a86b6ebb2"
+  },
+  "jellyfish/2019-03-19_22-56-30to2019-03-19_22-56-38_1.avi": {
+   "split": "test",
+   "category": "jellyfish",
+   "size": [
+    1920,
+    1080
+   ],
+   "fps": 15.0,
+   "frames": 129,
+   "duration_s": 8.6,
+   "codec": "mpeg4",
+   "sha256": "b1f97058dbfe99018cdb32c1d97a8abfc863969b537d9ea42af23d3ac78c1335"
+  },
+  "jellyfish/2019-03-20_02-06-34to2019-03-20_02-06-42_1.avi": {
+   "split": "test",
+   "category": "jellyfish",
+   "size": [
+    1920,
+    1080
+   ],
+   "fps": 15.0,
+   "frames": 123,
+   "duration_s": 8.2,
+   "codec": "mpeg4",
+   "sha256": "821f2e2f389281c76d84af34d119487fce57f50f78b6a522854010f109724561"
+  },
+  "jellyfish/2019-03-20_03-33-35to2019-03-20_03-33-42_1.avi": {
+   "split": "dev",
+   "category": "jellyfish",
+   "size": [
+    1920,
+    1080
+   ],
+   "fps": 15.0,
+   "frames": 105,
+   "duration_s": 7.0,
+   "codec": "mpeg4",
+   "sha256": "decde154c500dce46959badb4f02cd95bc45563bb101a99254cb1c3ff348162b"
+  },
+  "jellyfish/2019-03-20_05-40-25to2019-03-20_05-40-33_1.avi": {
+   "split": "test",
+   "category": "jellyfish",
+   "size": [
+    1920,
+    1080
+   ],
+   "fps": 15.0,
+   "frames": 118,
+   "duration_s": 7.867,
+   "codec": "mpeg4",
+   "sha256": "1166dccf06cf07d6a62246c37aca2ddede621a06c863fe542ee1d60527a21de4"
+  },
+  "jellyfish/2019-03-20_06-00-48to2019-03-20_06-00-56_1.avi": {
+   "split": "test",
+   "category": "jellyfish",
+   "size": [
+    1920,
+    1080
+   ],
+   "fps": 15.0,
+   "frames": 119,
+   "duration_s": 7.933,
+   "codec": "mpeg4",
+   "sha256": "b2dacc047975e2c3f990f0bde92b9640fc8e4ae61b3c2447e69e4574656851aa"
+  },
+  "jellyfish/2019-03-20_06-06-02to2019-03-20_06-06-09_1.avi": {
+   "split": "test",
+   "category": "jellyfish",
+   "size": [
+    1920,
+    1080
+   ],
+   "fps": 15.0,
+   "frames": 113,
+   "duration_s": 7.533,
+   "codec": "mpeg4",
+   "sha256": "c066f8312741c6740d6c2aa6752ae8f5336b427fe4c548f89e3c73e70df34051"
+  },
+  "jellyfish/2019-03-20_06-47-19to2019-03-20_06-47-29_1.avi": {
+   "split": "dev",
+   "category": "jellyfish",
+   "size": [
+    1920,
+    1080
+   ],
+   "fps": 15.0,
+   "frames": 152,
+   "duration_s": 10.133,
+   "codec": "mpeg4",
+   "sha256": "c0533439a4e7dcedb15f021a1c82c4ae91822bcb1b562980011b1c2b1c0d8164"
+  },
+  "jellyfish/2019-03-20_10-50-55to2019-03-20_10-51-03_1.avi": {
+   "split": "test",
+   "category": "jellyfish",
+   "size": [
+    1920,
+    1080
+   ],
+   "fps": 15.0,
+   "frames": 116,
+   "duration_s": 7.733,
+   "codec": "mpeg4",
+   "sha256": "300f88c9bab97fd58758558dafd677aa9c8e7409182fa57b051fdb69a0e419e3"
+  },
+  "jellyfish/2019-03-20_11-11-18to2019-03-20_11-11-25_1.avi": {
+   "split": "test",
+   "category": "jellyfish",
+   "size": [
+    1920,
+    1080
+   ],
+   "fps": 15.0,
+   "frames": 108,
+   "duration_s": 7.2,
+   "codec": "mpeg4",
+   "sha256": "9cda4d7984ab84039bc50cd38f8e82eb8b06f42004466f8594a70dbbd6a27b9a"
+  },
+  "jellyfish/2019-03-20_11-52-23to2019-03-20_11-52-31_1.avi": {
+   "split": "test",
+   "category": "jellyfish",
+   "size": [
+    1920,
+    1080
+   ],
+   "fps": 15.0,
+   "frames": 113,
+   "duration_s": 7.533,
+   "codec": "mpeg4",
+   "sha256": "f86e8986b2c557fd00320bd8db8143dcf2f64c11c548cf7c0de693f7e8ddfaf5"
+  },
+  "jellyfish/2019-03-20_15-15-12to2019-03-20_15-15-19_1.avi": {
+   "split": "dev",
+   "category": "jellyfish",
+   "size": [
+    1920,
+    1080
+   ],
+   "fps": 15.0,
+   "frames": 111,
+   "duration_s": 7.4,
+   "codec": "mpeg4",
+   "sha256": "76f1832632dca76f283c0e417958c3cc77c6399933fe8b55a870b7a000978953"
+  },
+  "jellyfish/2019-03-21_00-58-45to2019-03-21_00-58-55_1.avi": {
+   "split": "test",
+   "category": "jellyfish",
+   "size": [
+    1920,
+    1080
+   ],
+   "fps": 15.0,
+   "frames": 146,
+   "duration_s": 9.733,
+   "codec": "mpeg4",
+   "sha256": "c7e98cb4aacaefbeb80cb29f5858a6c619afe17d78e1c581f9e816d6b5bf0105"
+  }
+ }
+}

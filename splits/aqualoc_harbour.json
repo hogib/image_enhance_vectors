@@ -1,0 +1,131 @@
+{
+ "dataset": "AQUALOC, harbour site (Ferrera et al. 2019): moving ROV, 3-4 m, natural light, monochrome 640x512 at 20 fps",
+ "role": "headline real video: temporal stability, latency, fidelity to a full-resolution reference (not accuracy: there is no edge truth)",
+ "local_root": "~/data/Harbor_sites_sequences",
+ "decided": "2026-12-21",
+ "decided_by": "H. Oğuz Bolat",
+ "drafted_by": "Claude (Opus 5.5), from metadata only; record this for an AI disclosure",
+ "rule": "Split by whole sequence, clip or image, never by time within a sequence. Development data may be used for any choice (parameters, thresholds, which arms enter, how scoring treats edge cases). Test data is not opened, run or evaluated in this study until the user declares a freeze (docs/FREEZE.md); then every choice is applied to it unchanged.",
+ "dev": [
+  "01",
+  "04"
+ ],
+ "test": [
+  "02",
+  "03",
+  "05",
+  "06",
+  "07"
+ ],
+ "why": "The same division as uie_bench (splits/aqualoc_*.json there), which was decided by whole sequence before any method ran. Keeping it means the sequences already studied in depth stay development, and no edge-related choice has touched a test sequence.",
+ "colour": "Monochrome: eeye's cast removal does nothing here; its stretch, gamma and CLAHE act on luma.",
+ "prior_use": "uie_bench: the dev sequences were used for its development; after its method freeze (2026-12-19) every sequence was run through its enhancers and ORB-SLAM3, so VO results on the test sequences are known. No edge detector has run on any sequence, and no choice of this study has used one.",
+ "metadata_seen_before_split": "File lists, frame counts, PNG headers of the first and last frame, and timestamp CSV hashes, this session; uie_bench's split records.",
+ "sequences": {
+  "01": {
+   "split": "dev",
+   "frames": 4586,
+   "fps": 20,
+   "duration_s": 229.3,
+   "size": [
+    640,
+    512
+   ],
+   "images": "harbor_sequence_01/raw_data/harbor_images_sequence_01",
+   "first": "frame000000.png",
+   "last": "frame004585.png",
+   "timestamps_csv": "harbor_sequence_01/raw_data/harbor_img_sequence_01.csv",
+   "timestamps_csv_sha256": "5f5040bb53e492a37d9325611700ee4bb52815b16c124e3eb400415824ec8c81"
+  },
+  "02": {
+   "split": "test",
+   "frames": 8142,
+   "fps": 20,
+   "duration_s": 407.1,
+   "size": [
+    640,
+    512
+   ],
+   "images": "harbor_sequence_02/raw_data/harbor_images_sequence_02",
+   "first": "frame000000.png",
+   "last": "frame008141.png",
+   "timestamps_csv": "harbor_sequence_02/raw_data/harbor_img_sequence_02.csv",
+   "timestamps_csv_sha256": "4cb098494f88163386852ccb803f85505c2bd324f5c557cb5e26024c606f377e"
+  },
+  "03": {
+   "split": "test",
+   "frames": 5151,
+   "fps": 20,
+   "duration_s": 257.55,
+   "size": [
+    640,
+    512
+   ],
+   "images": "harbor_sequence_03/raw_data/harbor_images_sequence_03",
+   "first": "frame000000.png",
+   "last": "frame005150.png",
+   "timestamps_csv": "harbor_sequence_03/raw_data/harbor_img_sequence_03.csv",
+   "timestamps_csv_sha256": "39d7a847cbd80a2cd1ebeeab5d167e0629ea133dc61b6c18488232c13cff6c6c"
+  },
+  "04": {
+   "split": "dev",
+   "frames": 4125,
+   "fps": 20,
+   "duration_s": 206.25,
+   "size": [
+    640,
+    512
+   ],
+   "images": "harbor_sequence_04/raw_data/harbor_images_sequence_04",
+   "first": "frame000000.png",
+   "last": "frame004124.png",
+   "timestamps_csv": "harbor_sequence_04/raw_data/harbor_img_sequence_04.csv",
+   "timestamps_csv_sha256": "9baf5979c62a20c88419c4eb4840772ccc7c7fcf2bf781878c1883bd35607e2f"
+  },
+  "05": {
+   "split": "test",
+   "frames": 3458,
+   "fps": 20,
+   "duration_s": 172.9,
+   "size": [
+    640,
+    512
+   ],
+   "images": "harbor_sequence_05/raw_data/harbor_images_sequence_05",
+   "first": "frame000000.png",
+   "last": "frame003457.png",
+   "timestamps_csv": "harbor_sequence_05/raw_data/harbor_img_sequence_05.csv",
+   "timestamps_csv_sha256": "8acdbb180d057437675df3bf761e01904e648fd949cb55d79128ebd39c50f0cb"
+  },
+  "06": {
+   "split": "test",
+   "frames": 2537,
+   "fps": 20,
+   "duration_s": 126.85,
+   "size": [
+    640,
+    512
+   ],
+   "images": "harbor_sequence_06/raw_data/harbor_images_sequence_06",
+   "first": "frame000000.png",
+   "last": "frame002536.png",
+   "timestamps_csv": "harbor_sequence_06/raw_data/harbor_img_sequence_06.csv",
+   "timestamps_csv_sha256": "4e2750c5dc41e85453c487cb1eeec5d07aa00233f03c6f0a927bf2f9f6592165"
+  },
+  "07": {
+   "split": "test",
+   "frames": 2261,
+   "fps": 20,
+   "duration_s": 113.05,
+   "size": [
+    640,
+    512
+   ],
+   "images": "harbor_sequence_07/raw_data/harbor_images_sequence_07",
+   "first": "frame000000.png",
+   "last": "frame002260.png",
+   "timestamps_csv": "harbor_sequence_07/raw_data/harbor_img_sequence_07.csv",
+   "timestamps_csv_sha256": "fd44bcbb02f713454e7fee672eb6702cfa5f50d6797ac35251080d62a7750a90"
+  }
+ }
+}

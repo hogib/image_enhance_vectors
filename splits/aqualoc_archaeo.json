@@ -1,0 +1,179 @@
+{
+ "dataset": "AQUALOC, archaeological sites (Ferrera et al. 2019): Perseo ROV at 270 and 380 m, artificial light only, monochrome 968x608 at 20 fps",
+ "role": "second real video site (deep, spotlight): temporal stability, latency, fidelity",
+ "local_root": "~/data/Archaeological_site_sequences",
+ "decided": "2026-12-21",
+ "decided_by": "H. Oğuz Bolat",
+ "drafted_by": "Claude (Opus 5.5), from metadata only; record this for an AI disclosure",
+ "rule": "Split by whole sequence, clip or image, never by time within a sequence. Development data may be used for any choice (parameters, thresholds, which arms enter, how scoring treats edge cases). Test data is not opened, run or evaluated in this study until the user declares a freeze (docs/FREEZE.md); then every choice is applied to it unchanged.",
+ "dev": [
+  "06"
+ ],
+ "test": [
+  "01",
+  "02",
+  "03",
+  "04",
+  "05",
+  "07",
+  "08",
+  "09",
+  "10"
+ ],
+ "why": "The same division as uie_bench (splits/aqualoc_*.json there), which was decided by whole sequence before any method ran. Keeping it means the sequences already studied in depth stay development, and no edge-related choice has touched a test sequence.",
+ "colour": "Monochrome: eeye's cast removal does nothing here; its stretch, gamma and CLAHE act on luma.",
+ "prior_use": "uie_bench: the dev sequences were used for its development; after its method freeze (2026-12-19) every sequence was run through its enhancers and ORB-SLAM3, so VO results on the test sequences are known. No edge detector has run on any sequence, and no choice of this study has used one.",
+ "metadata_seen_before_split": "File lists, frame counts, PNG headers of the first and last frame, and timestamp CSV hashes, this session; uie_bench's split records.",
+ "sequences": {
+  "01": {
+   "split": "test",
+   "frames": 17586,
+   "fps": 20,
+   "duration_s": 879.3,
+   "size": [
+    968,
+    608
+   ],
+   "images": "archaeo_sequence_01/raw_data/images_sequence_1",
+   "first": "frame000000.png",
+   "last": "frame017585.png",
+   "timestamps_csv": "archaeo_sequence_01/raw_data/img_sequence_1.csv",
+   "timestamps_csv_sha256": "00c321519494507791a8468a0d9efacd02f11f80f190f55c2456befe19a64626"
+  },
+  "02": {
+   "split": "test",
+   "frames": 8987,
+   "fps": 20,
+   "duration_s": 449.35,
+   "size": [
+    968,
+    608
+   ],
+   "images": "archaeo_sequence_02/raw_data/images_sequence_2",
+   "first": "frame000000.png",
+   "last": "frame008986.png",
+   "timestamps_csv": "archaeo_sequence_02/raw_data/img_sequence_2.csv",
+   "timestamps_csv_sha256": "a1781919532af0e1c7babe2a2676fd7cf7c112a7f4070da8ed868757eb67f05c"
+  },
+  "03": {
+   "split": "test",
+   "frames": 6334,
+   "fps": 20,
+   "duration_s": 316.7,
+   "size": [
+    968,
+    608
+   ],
+   "images": "archaeo_sequence_03/raw_data/images_sequence_3",
+   "first": "frame000000.png",
+   "last": "frame006333.png",
+   "timestamps_csv": "archaeo_sequence_03/raw_data/img_sequence_3.csv",
+   "timestamps_csv_sha256": "b1045fa4aaedb21573a38acb538ec99147ad30e00c0af3f55a78b4ac34d81bcc"
+  },
+  "04": {
+   "split": "test",
+   "frames": 13385,
+   "fps": 20,
+   "duration_s": 669.25,
+   "size": [
+    968,
+    608
+   ],
+   "images": "archaeo_sequence_04/raw_data/images_sequence_4",
+   "first": "frame000000.png",
+   "last": "frame013384.png",
+   "timestamps_csv": "archaeo_sequence_04/raw_data/img_sequence_4.csv",
+   "timestamps_csv_sha256": "3015f5714173b3218b453a55533eff3a3a28f5051e6e8ea9e1c42f0e67396220"
+  },
+  "05": {
+   "split": "test",
+   "frames": 3983,
+   "fps": 20,
+   "duration_s": 199.15,
+   "size": [
+    968,
+    608
+   ],
+   "images": "archaeo_sequence_05/raw_data/images_sequence_5",
+   "first": "frame000000.png",
+   "last": "frame003982.png",
+   "timestamps_csv": "archaeo_sequence_05/raw_data/img_sequence_5.csv",
+   "timestamps_csv_sha256": "a63ad0fd91cb268038e4dc9a6e478166d7b0c2f9bace636926e59ac1ed8a8980"
+  },
+  "06": {
+   "split": "dev",
+   "frames": 3385,
+   "fps": 20,
+   "duration_s": 169.25,
+   "size": [
+    968,
+    608
+   ],
+   "images": "archaeo_sequence_06/raw_data/images_sequence_6",
+   "first": "frame000000.png",
+   "last": "frame003384.png",
+   "timestamps_csv": "archaeo_sequence_06/raw_data/img_sequence_6.csv",
+   "timestamps_csv_sha256": "4cb417cc2ad306f921c37edb0ec19c8117fd295d0d0aa099620a303e8d2af134"
+  },
+  "07": {
+   "split": "test",
+   "frames": 11377,
+   "fps": 20,
+   "duration_s": 568.85,
+   "size": [
+    968,
+    608
+   ],
+   "images": "archaeo_sequence_07/raw_data/images_sequence_7",
+   "first": "frame000000.png",
+   "last": "frame011376.png",
+   "timestamps_csv": "archaeo_sequence_07/raw_data/img_sequence_7.csv",
+   "timestamps_csv_sha256": "e0b5c91f17c5a1b9230c68f7a9d20e7cc60cae12cc2d32e2c5682db274b539c3"
+  },
+  "08": {
+   "split": "test",
+   "frames": 9391,
+   "fps": 20,
+   "duration_s": 469.55,
+   "size": [
+    968,
+    608
+   ],
+   "images": "archaeo_sequence_08/raw_data/images_sequence_8",
+   "first": "frame000000.png",
+   "last": "frame009390.png",
+   "timestamps_csv": "archaeo_sequence_08/raw_data/img_sequence_8.csv",
+   "timestamps_csv_sha256": "1137d5b60e618c5febfb62f6f89f0d261af206e2256d5bfac2bea6f0cbafe689"
+  },
+  "09": {
+   "split": "test",
+   "frames": 6992,
+   "fps": 20,
+   "duration_s": 349.6,
+   "size": [
+    968,
+    608
+   ],
+   "images": "archaeo_sequence_09/raw_data/images_sequence_9",
+   "first": "frame000000.png",
+   "last": "frame006991.png",
+   "timestamps_csv": "archaeo_sequence_09/raw_data/img_sequence_9.csv",
+   "timestamps_csv_sha256": "29dc7cc3e67df003081070c6191107c8d8d6b5183fc62df965bd0fe5b685d03a"
+  },
+  "10": {
+   "split": "test",
+   "frames": 14293,
+   "fps": 20,
+   "duration_s": 714.65,
+   "size": [
+    968,
+    608
+   ],
+   "images": "archaeo_sequence_10/raw_data/images_sequence_10",
+   "first": "frame000000.png",
+   "last": "frame014292.png",
+   "timestamps_csv": "archaeo_sequence_10/raw_data/img_sequence_10.csv",
+   "timestamps_csv_sha256": "7d34396a421e508a5c13f227cf6d60974ba2e6b9114fa7d26d0bc28583a3be8a"
+  }
+ }
+}
