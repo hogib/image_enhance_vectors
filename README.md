@@ -14,4 +14,4 @@ degraded scene before noise (`_water.png`), the edge truth (`_truth.npz`) and th
 for the set, `provenance.json` (argv, parameters, commit, versions), `run.log` and `DONE`. It writes into
 `OUT.tmp` and renames it at the end. Scoring is in `src/image_enhance_vectors/metrics.py`.
 
-No licence chosen yet. The copied electric-eye files in `native/vendor/electric-eye/` carry their own MIT licence.
+MIT (`LICENSE`). The copied electric-eye files in `native/vendor/electric-eye/` carry their own MIT licence.

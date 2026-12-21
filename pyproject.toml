@@ -1,7 +1,9 @@
 [project]
 name = "image-enhance-vectors"
 version = "0.1.0"
-description = "Add your description here"
+license = "MIT"
+license-files = ["LICENSE"]
+description = "Low-resolution learned edges, refined to full resolution by vectors, over eeye's enhanced picture"
 readme = "README.md"
 authors = [
     { name = "hogib", email = "hoguzbolat@gmail.com" }
