@@ -147,7 +147,7 @@ def camera_noise(seed=0, sigma=4.0):
     return cv2.imdecode(buf, cv2.IMREAD_GRAYSCALE).astype(np.float32)
 
 
-@pytest.mark.parametrize("measurement", ["model", "peak"])
+@pytest.mark.parametrize("measurement", ["model", "peak", "ridge"])
 def test_correlated_noise_does_not_pass_as_edges(measurement):
     flat = camera_noise()
     ys = np.arange(10, 150, 12.0)
@@ -169,3 +169,50 @@ def test_calibrated_threshold_rises_with_correlated_noise_and_keeps_real_edges()
     pts = np.concatenate(r.polylines)
     pts = pts[(pts[:, 1] > 15) & (pts[:, 1] < H - 15)]
     assert len(pts) > 40 and np.sqrt(np.mean(((pts - c) @ n) ** 2)) < 0.35
+
+
+def thin_band(x_centre, width, angle_deg=0.0):
+    th = math.radians(angle_deg)
+    n = np.array([math.cos(th), math.sin(th)])
+    t = np.array([-n[1], n[0]])
+    c = np.array([x_centre, H / 2])
+    a, b = c - width / 2 * n, c + width / 2 * n
+    return Polygon(np.array([a - 400 * t, a + 400 * t, b + 400 * t, b - 400 * t])), c, n
+
+
+@pytest.mark.parametrize("width", [1.0, 1.5])
+@pytest.mark.parametrize("s,angle", [(2, 0.0), (4, 0.0), (4, 20.0)])
+def test_thin_line_is_placed_on_its_centreline(width, s, angle):
+    # A dark line narrower than the blur: the coarse detector marks its two sides, both chains land on the middle.
+    shape, c, n = thin_band(120.37, width, angle)
+    img = render(shape, lo=120, hi=40, noise=4.0, seed=5)
+    ch = coarse(img, s)
+    assert len(ch) >= 2
+    r = refine.refine(img, ch, refine.Params(radius=s + 1.0), "ridge")
+    assert r.line[r.kept].all() and r.kept.mean() > 0.8
+    pts = np.concatenate(r.polylines)
+    inner = (pts[:, 1] > 20) & (pts[:, 1] < H - 20)
+    err = np.abs((pts[inner] - c) @ n)
+    assert len(err) > 10 and np.median(err) < 0.1 and err.max() < 0.3
+    assert (r.tstat[r.kept] < 0).all()  # a dark line
+
+
+def test_step_model_alone_does_not_find_a_thin_line():
+    # What the line model is for: a step fitted to a bump lands a pixel to one side, where it is kept at all.
+    shape, c, n = thin_band(120.37, 1.0)
+    img = render(shape, lo=120, hi=40, noise=4.0, seed=5)
+    r = refine.refine(img, coarse(img, 2), refine.Params(radius=3.0), "model")
+    pts = np.concatenate(r.polylines) if r.polylines else np.zeros((0, 2))
+    assert len(pts) < 0.5 * len(r.xy) or np.median(np.abs((pts - c) @ n)) > 0.7
+
+
+@pytest.mark.parametrize("s", [2, 4])
+def test_ridge_measurement_leaves_step_edges_as_they_were(s):
+    for shape in (half_plane(120.37, 17.0)[0], Ellipse(120.3, 80.6, 60.0, 45.0, 0.3)):
+        img = render(shape, noise=3.0, seed=1)
+        ch = coarse(img, s)
+        a = refine.refine(img, ch, refine.Params(radius=s + 1.0), "model")
+        b = refine.refine(img, ch, refine.Params(radius=s + 1.0), "ridge")
+        assert not b.line.any() and a.kept.sum() > 20
+        np.testing.assert_array_equal(a.kept, b.kept)
+        np.testing.assert_allclose(a.xy, b.xy, atol=1e-9)

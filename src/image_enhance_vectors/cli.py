@@ -272,7 +272,7 @@ def cmd_score_refine(args: argparse.Namespace, argv: list[str]) -> int:
         names = names[: args.limit]
     grid = score_refine.Grid(scales=args.scales, sigmas=args.sigmas, lows=args.lows, measurements=args.measurements,
                              refine_on=args.refine_on, tolerances=args.tolerances)
-    bad = [i for i in args.inputs if i not in score.INPUTS] + [m for m in grid.measurements if m not in ("model", "peak")] \
+    bad = [i for i in args.inputs if i not in score.INPUTS] + [m for m in grid.measurements if m not in ("model", "peak", "ridge")] \
         + [r for r in grid.refine_on if r not in ("raw", "input")]
     if bad:
         print(f"unknown value(s): {', '.join(bad)}", file=sys.stderr)

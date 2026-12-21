@@ -11,6 +11,13 @@ neighbouring profiles averaged), and the edge's offset along the normal is measu
   is taken, so a neighbouring edge or the far side of a cable does not capture the point.
 - "peak" (the baseline): the largest local maximum of the profile's gradient nearest the predicted position, if it
   stands out of the profile's own noise, with a parabola for the sub-pixel part; unit weight.
+- "ridge": the step model and a line model side by side. A thin line (a cable, a rope) is not a step: its profile
+  is a bump a + b exp(-(t - m)^2 / 2 w^2), the line's width blurred, and a step fitted to a bump leaves most of it
+  in the residual, so the step is not significant and the chain is dropped. The bump is fitted the same way (a and b
+  linear; m and a few widths w on a grid) and has its own calibrated threshold. Each chain is then one or the other:
+  the model whose significant points add up to more, each statistic counted in units of its own threshold. A line's
+  chain lands on the centreline; the two chains a coarse detector puts on either side of a thin line land on the
+  same centreline.
 
 Then one penalised least-squares problem for all chains: offsets d minimise
     sum w_i (d_i - m_i)^2 + eps sum d_i^2 + lam sum rho_j (d_{j-1} - 2 d_j + d_{j+1})^2
@@ -47,6 +54,10 @@ class Params:
     t_min: float = 4.0           # floor of the significance threshold; the threshold itself is calibrated per
                                  # picture (null_threshold)
     t_floor: float = 4.0         # internal: the floor, kept while t_min carries the calibrated value
+    t_line: float = 4.0          # internal: the calibrated threshold of the line model
+    line_widths: tuple[float, ...] = (0.8, 1.2, 1.7)  # sigma of the line model's bump, px (line width and blur)
+    line_margin: float = 2.5     # the line model's profile reaches this far beyond the trial positions, px: a bump
+                                 # needs background on both sides (the step model has 1 px)
     null_samples: int = 3000     # random profiles for the calibration
     null_k: float = 4.0          # threshold = their median + null_k robust standard deviations
     lam: float = 2.0             # bending penalty
@@ -65,8 +76,9 @@ class Refined:
     offset: np.ndarray           # (N,) solved offset along the normal
     measured: np.ndarray         # (N,) measured offset (0 where not significant)
     significant: np.ndarray      # (N,) bool
-    tstat: np.ndarray            # (N,) signed; sign is the step's polarity along the normal
+    tstat: np.ndarray            # (N,) signed; sign is the step's polarity along the normal (a line's: bright or dark)
     kept: np.ndarray             # (N,) bool: in an output polyline
+    line: np.ndarray             # (N,) bool: the point's chain was fitted as a line, not a step
 
 
 def linear_luma(bgr: np.ndarray) -> np.ndarray:
@@ -78,9 +90,11 @@ def linear_luma(bgr: np.ndarray) -> np.ndarray:
     return 0.114 * lin[..., 0] + 0.587 * lin[..., 1] + 0.299 * lin[..., 2]
 
 
-def sample_profiles(luma: np.ndarray, xy: np.ndarray, normal: np.ndarray, p: Params) -> tuple[np.ndarray, np.ndarray]:
+def sample_profiles(luma: np.ndarray, xy: np.ndarray, normal: np.ndarray, p: Params,
+                    radius: float | None = None) -> tuple[np.ndarray, np.ndarray]:
     """(N, T) profiles across the edge at each control point, averaged over the window along it; and t (T,)."""
-    ts = np.arange(-p.radius, p.radius + 1e-9, p.step)
+    radius = p.radius if radius is None else radius
+    ts = np.arange(-radius, radius + 1e-9, p.step)
     us = np.arange(-p.window, p.window + 1, dtype=np.float64)
     tangent = np.column_stack([normal[:, 1], -normal[:, 0]])
     pts = (xy[:, None, None, :] + us[None, :, None, None] * tangent[:, None, None, :]
@@ -115,7 +129,35 @@ def measure_model(profiles: np.ndarray, ts: np.ndarray, p: Params) -> tuple[np.n
     """Offset, its variance and the signed t-statistic of the best step for each profile (variance inf and t 0
     where no step is significant), and the largest |t| over all trial positions (for calibration)."""
     ms = np.arange(-(p.radius - 1.0), p.radius - 1.0 + 1e-9, p.grid)
-    phi = ndtr((ts[:, None] - ms[None, :]) / p.blur)            # (T, M)
+    u = (ts[:, None] - ms[None, :]) / p.blur
+    return _fit(profiles, ts, ms, ndtr(u), np.exp(-0.5 * u * u) / (p.blur * np.sqrt(2 * np.pi)), p.t_min, p.grid)
+
+
+def measure_line(profiles: np.ndarray, ts: np.ndarray, p: Params) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """As measure_model for a thin line: a bump on a flat background, the best of a few widths. The offset is the
+    centreline's; t is signed (a bright or a dark line). `ts` reaches line_margin beyond the trial positions, which
+    cover the whole band: a coarse detector marks a thin line on both sides of its own blur, further from the
+    centreline than it marks a step from the step."""
+    ms = np.arange(-p.radius, p.radius + 1e-9, p.grid)
+    best = None
+    for width in p.line_widths:
+        u = (ts[:, None] - ms[None, :]) / width
+        bump = np.exp(-0.5 * u * u)
+        m, var, t, strength = _fit(profiles, ts, ms, bump, u / width * bump, p.t_line, p.grid)
+        if best is None:
+            best = [m, var, t, strength]
+            continue
+        better = np.abs(t) > np.abs(best[2])
+        best = [np.where(better, m, best[0]), np.where(better, var, best[1]), np.where(better, t, best[2]),
+                np.maximum(strength, best[3])]
+    assert best is not None
+    return best[0], best[1], best[2], best[3]
+
+
+def _fit(profiles: np.ndarray, ts: np.ndarray, ms: np.ndarray, phi: np.ndarray, dphi: np.ndarray, t_min: float,
+         grid: float) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """Least-squares fit of a + b phi(t - m) for every trial position m (the columns of phi; dphi is its derivative
+    in m): the significant local maximum of |t| nearest the centre, its variance and t, and the largest |t|."""
     phic = phi - phi.mean(axis=0)
     norm = np.linalg.norm(phic, axis=0)
     q = phic / norm
@@ -124,13 +166,12 @@ def measure_model(profiles: np.ndarray, ts: np.ndarray, p: Params) -> tuple[np.n
     sse = np.maximum((yc * yc).sum(axis=1, keepdims=True) - proj * proj, 1e-12)
     noise = sse / (len(ts) - 3)
     t = proj / np.sqrt(noise)
-    idx = _nearest_peak(np.abs(t), np.abs(t) >= p.t_min, len(ms) // 2)
+    idx = _nearest_peak(np.abs(t), np.abs(t) >= t_min, len(ms) // 2)
     found = idx >= 0
     j = np.where(found, idx, 0)
     rows = np.arange(len(profiles))
-    m = ms[j] + _parabola(np.abs(t), j) * p.grid
+    m = ms[j] + _parabola(np.abs(t), j) * grid
     height = proj[rows, j] / norm[j]
-    dphi = np.exp(-0.5 * ((ts[:, None] - ms[None, :]) / p.blur) ** 2) / (p.blur * np.sqrt(2 * np.pi))
     info = (dphi * dphi).sum(axis=0)[j] * height * height / noise[rows, j]
     var = np.where(found & (info > 0), 1.0 / np.maximum(info, 1e-12), np.inf)
     return np.where(found, m, 0.0), var, np.where(found, t[rows, j], 0.0), np.abs(t).max(axis=1)
@@ -189,6 +230,17 @@ def estimate_noise(luma: np.ndarray) -> float:
     return float(1.4826 * np.median(np.abs(cv2.filter2D(luma, cv2.CV_32F, k))) / 6.0)
 
 
+def _statistic(luma: np.ndarray, xy: np.ndarray, normal: np.ndarray, p: Params, kind: str,
+               noise: float) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """Offset, variance, signed t and largest |t| at the given positions, for one kind of measurement: "model"
+    (step), "peak" or "line". Each reads its own profiles: the line model needs a wider one."""
+    if kind == "line":
+        profiles, ts = sample_profiles(luma, xy, normal, p, p.radius + p.line_margin)
+        return measure_line(profiles, ts, p)
+    profiles, ts = sample_profiles(luma, xy, normal, p)
+    return measure_model(profiles, ts, p) if kind == "model" else measure_peak(profiles, ts, p, noise)
+
+
 def null_threshold(luma: np.ndarray, p: Params, measurement: str, noise: float) -> float:
     """The significance threshold for this picture: what the statistic reaches on profiles that are not edges.
 
@@ -196,29 +248,43 @@ def null_threshold(luma: np.ndarray, p: Params, measurement: str, noise: float) 
     samples overlap, so chance steps reach far higher values than the nominal ones. Instead of modelling that, the
     same statistic is taken at random positions and orientations, which are almost all not on an edge, and the
     threshold is set above their bulk: median + null_k robust standard deviations (the median and MAD ignore the
-    few samples that do land on edges), and never below t_min."""
+    few samples that do land on edges), and never below t_min. `measurement` is "model", "peak" or "line"."""
     h, w = luma.shape
-    margin = p.radius + p.window + 2
+    margin = p.radius + p.window + 2 + (p.line_margin if measurement == "line" else 0)
     if w <= 2 * margin or h <= 2 * margin:
         return p.t_min
     rng = np.random.default_rng(0)
     xy = np.column_stack([rng.uniform(margin, w - margin, p.null_samples), rng.uniform(margin, h - margin, p.null_samples)])
     ang = rng.uniform(0, 2 * np.pi, p.null_samples)
-    profiles, ts = sample_profiles(luma, xy, np.column_stack([np.cos(ang), np.sin(ang)]), p)
-    strength = (measure_model(profiles, ts, p) if measurement == "model" else measure_peak(profiles, ts, p, noise))[3]
+    strength = _statistic(luma, xy, np.column_stack([np.cos(ang), np.sin(ang)]), p, measurement, noise)[3]
     med = float(np.median(strength))
     mad = 1.4826 * float(np.median(np.abs(strength - med)))
     return max(p.t_min, med + p.null_k * mad)
 
 
+def _calibrated(luma: np.ndarray, p: Params, measurement: str, noise: float) -> Params:
+    """p with the thresholds of this picture and this band (p.t_floor is the floor of both)."""
+    floor = replace(p, t_min=p.t_floor, t_line=p.t_floor)
+    kind = "model" if measurement == "ridge" else measurement
+    out = replace(p, t_min=null_threshold(luma, floor, kind, noise))
+    if measurement == "ridge":
+        out = replace(out, t_line=null_threshold(luma, floor, "line", noise))
+    return out
+
+
 def _measure(luma: np.ndarray, xy: np.ndarray, normal: np.ndarray, offsets: np.ndarray, p: Params,
-             measurement: str, noise: float) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
-    """Offsets, weights, t and significance at the given positions, one polarity per chain."""
-    profiles, ts = sample_profiles(luma, xy, normal, p)
-    if measurement == "model":
-        m, var, t, _ = measure_model(profiles, ts, p)
-    else:
-        m, var, t, _ = measure_peak(profiles, ts, p, noise)
+             measurement: str, noise: float) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """Offsets, weights, t, significance and the line flag at the given positions; one model and one polarity per
+    chain."""
+    m, var, t, _ = _statistic(luma, xy, normal, p, "model" if measurement == "ridge" else measurement, noise)
+    line = np.zeros(len(xy), bool)
+    if measurement == "ridge":
+        ml, varl, tl, _ = _statistic(luma, xy, normal, p, "line", noise)
+        zs = np.where(np.isfinite(var), np.abs(t) / p.t_min, 0.0)
+        zl = np.where(np.isfinite(varl), np.abs(tl) / p.t_line, 0.0)
+        for a, b in zip(offsets[:-1], offsets[1:]):  # a chain is a line if its points say so, in threshold units
+            line[a:b] = zl[a:b].sum() > zs[a:b].sum()
+        m, var, t = np.where(line, ml, m), np.where(line, varl, var), np.where(line, tl, t)
     sig = np.isfinite(var)
     for a, b in zip(offsets[:-1], offsets[1:]):  # the majority's polarity, weighted by |t|; the rest are not this edge
         s = np.sign(t[a:b][sig[a:b]].sum())
@@ -227,27 +293,27 @@ def _measure(luma: np.ndarray, xy: np.ndarray, normal: np.ndarray, offsets: np.n
     w = np.where(sig, 1.0 / np.where(sig, var, 1.0), 0.0)
     if sig.any():
         w = np.minimum(w / np.median(w[sig]), 10.0)
-    return m, w, t, sig
+    return m, w, t, sig, line
 
 
 def refine(luma: np.ndarray, chains: Chains, p: Params = Params(), measurement: str = "model") -> Refined:
     """Several passes: the first searches the whole band around the coarse chain; each later one measures again in a
     narrow band centred on the previous result, so the window becomes symmetric about the edge (a window centred off the
-    edge biases the fit by a few hundredths of a pixel) and a neighbouring edge is out of it."""
+    edge biases the fit by a few hundredths of a pixel) and a neighbouring edge is out of it. `measurement` is
+    "model" (step), "peak" (baseline) or "ridge" (step or line, per chain)."""
     xy, normal = chains.xy, chains.normal
     if not len(xy):
         z = np.zeros(0)
-        return Refined([], xy, z, z, z.astype(bool), z, z.astype(bool))
+        return Refined([], xy, z, z, z.astype(bool), z, z.astype(bool), z.astype(bool))
     noise = estimate_noise(luma)
     p = replace(p, t_floor=p.t_min)
-    p = replace(p, t_min=null_threshold(luma, p, measurement, noise))
-    m, w, t, sig = _measure(luma, xy, normal, chains.offsets, p, measurement, noise)
+    p2 = _calibrated(luma, replace(p, radius=p.radius2), measurement, noise)
+    p = _calibrated(luma, p, measurement, noise)
+    m, w, t, sig, line = _measure(luma, xy, normal, chains.offsets, p, measurement, noise)
     d = np.clip(solve_offsets(m, w, chains.offsets, p), -p.radius, p.radius)
     total_m = m
-    p2 = replace(p, radius=p.radius2)
-    p2 = replace(p2, t_min=null_threshold(luma, replace(p2, t_min=p.t_floor), measurement, noise))
     for _ in range(p.passes - 1):
-        m, w, t, sig = _measure(luma, xy + d[:, None] * normal, normal, chains.offsets, p2, measurement, noise)
+        m, w, t, sig, line = _measure(luma, xy + d[:, None] * normal, normal, chains.offsets, p2, measurement, noise)
         d = d + np.clip(solve_offsets(m, w, chains.offsets, p2), -p.radius2, p.radius2)
         total_m = total_m + m
     out = xy + d[:, None] * normal
@@ -264,7 +330,7 @@ def refine(luma: np.ndarray, chains: Chains, p: Params = Params(), measurement: 
             if i1 - i0 >= p.min_points and s[i0:i1].mean() >= p.min_support:
                 kept[a + i0:a + i1] = True
                 polylines.append(out[a + i0:a + i1])
-    return Refined(polylines, out, d, total_m, sig, t, kept)
+    return Refined(polylines, out, d, total_m, sig, t, kept, line)
 
 
 def rasterize(polylines: list[np.ndarray], width: int, height: int) -> np.ndarray:

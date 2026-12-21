@@ -4,7 +4,8 @@ Detection runs on the camera's frame or the eeye-corrected frame (as arms A and 
 linear luma (docs/PLAN.md, section 10, point 3) or, as the ablation, the linear luma of the detection input. Scale 1
 is full-resolution Canny with vectors on top (section 10, point 2).
 
-Swept: Canny's pre-smoothing sigma and low threshold, and the measurement (model fit or gradient peak); the
+Swept: Canny's pre-smoothing sigma and low threshold, and the measurement (model fit, gradient peak, or "ridge":
+model fit with the line model beside the step model); the
 refinement's own parameters stay at their defaults, with the search band s + 1 px. As in M1, counts are summed over
 the set and each arm is reported at its best setting over the whole set. For that setting, a 95 % interval of F from
 resampling scenes (the scenes are the independent units, not the pixels).
