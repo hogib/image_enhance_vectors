@@ -83,3 +83,46 @@ when the tree was dirty, `uncommitted.patch`. Entries are drafted by Claude (Opu
   - So at 1/4 a cable is lost before any refinement can act: refinement (M2) can only move edges the coarse pass
     found. If thin structures matter to the pilot, s = 2 is the realistic factor, or 1/4 needs a detector that keeps
     sub-pixel ridges.
+
+## 2026-12-21: synthetic dev video set (M0b)
+
+- `uv run image-enhance-vectors synth-video --out data/synth-video-dev --split dev --n 20 --seconds 10 --fps 30
+  --workers 6`, from `cd4153e` plus `uncommitted.patch` (the M0b code: `synth_video.py`, `score_video.py`, don't-care
+  discs in `metrics.score_steps`). 20 clips, seeds 2,000,000–2,000,019, 300 frames each at 1280×720, 30 fps;
+  11.8 min (6 workers, `nice -n 19`, ~0.4 s per frame); 1.1 GB (frames stored as the camera's JPEGs).
+- 9 of 20 clips have a fast pan; marine snow 0–114 particles per clip; 80k–204k world step samples per clip
+  (median 140k).
+- Checked before generating, on two 2-s clips at full size: water cast, haze, the fast pan, and eeye's video-mode
+  correction look plausible. Noted, not changed: scenes are as sparse as the stills (much open water), and snow
+  is faint.
+- The scorer change for snow (don't-care discs) was checked against M1: 144 rows of M1's `per_image.csv` (3 scenes
+  × both inputs × 3 scales × 2 sigmas × 2 thresholds × 2 d) rescored identically. A first version of the change
+  altered 31 of them by 1–4 predicted pixels (it excused strong truth in the border band) and was corrected.
+
+## 2026-12-21: M0b, video baseline: arms A and C on the dev video set
+
+- `uv run image-enhance-vectors score-video --set data/synth-video-dev --settings
+  runs/2026-12-21-m1-canny-grid2/best.csv --out runs/2026-12-21-m0b-video-baseline --workers 4`, from `cd4153e`
+  plus `uncommitted.patch` (same code as the set above). 20 clips × 300 frames; 12 min (4 workers).
+- Settings are not tuned on video: each arm runs at the Canny setting M1 chose for it on the synthetic stills.
+  eeye runs in video mode (its smoothing over time), one pass per clip, frames in order.
+- Pooled over all frames (F per clip in brackets, min / median / max):
+
+  | Input | d | A (full res) | C, 1/2 | C, 1/4 |
+  |---|---|---|---|---|
+  | degraded | 1 | 0.856 (0.60 / 0.85 / 0.94) | 0.725 | 0.599 |
+  | degraded | 2 | 0.938 | 0.824 | 0.753 |
+  | eeye | 1 | 0.875 (0.63 / 0.91 / 0.96) | 0.716 | 0.614 |
+  | eeye | 2 | **0.956** (0.93 / 0.96 / 0.97) | 0.826 | 0.771 |
+
+- **Flicker** (share of edge pixels that do not follow the true motion to within 1 px, frame to frame): full
+  resolution 0.047–0.059; 1/2 0.170–0.184; **1/4 0.406–0.417**. Low-resolution edges flicker 3–8 times more. They move
+  in steps of s full-resolution pixels as the camera moves smoothly, so a downscaled edge map shimmers even when its
+  detections are right. This is the temporal side of M1's position loss, and what sub-pixel refinement carried
+  between frames (H4) should remove.
+- **Blink** (truth edges switching between found and missed, frame to frame), at d = 1: full resolution 0.028
+  (eeye) and 0.048 (degraded); 1/2 0.11–0.12; 1/4 0.24.
+- **eeye in video mode helps at both tolerances** here (F 0.875 against 0.856 at d = 1), unlike on stills in still
+  mode, where it lowered F at d = 1. Not separated yet: the smoothing over time, the video set's own scenes, or both.
+- Cables: 7–8 per nominal width over the 20 clips, so per-width recall on video is noisy and not read here (it is in
+  `summary.md`). The stills (M1) are the cable reference for now.

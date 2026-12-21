@@ -56,6 +56,10 @@ def coverage_band(d: np.ndarray, width: float) -> np.ndarray:
 
 # --- Geometry ------------------------------------------------------------------------------------------------------
 
+def _rot(theta: float) -> np.ndarray:
+    return np.array([[math.cos(theta), -math.sin(theta)], [math.sin(theta), math.cos(theta)]])
+
+
 class Polygon:
     kind = "polygon"
 
@@ -86,16 +90,20 @@ class Polygon:
     def bbox(self) -> tuple[float, float, float, float]:
         return (*self.v.min(axis=0), *self.v.max(axis=0))
 
-    def boundary(self) -> tuple[np.ndarray, np.ndarray]:
+    def boundary(self, step: float = SAMPLE_STEP) -> tuple[np.ndarray, np.ndarray]:
         pts, nrm = [], []
         for a, b in zip(self.v, np.roll(self.v, -1, axis=0)):
             e = b - a
             length = float(np.hypot(*e))
-            n = max(1, math.ceil(length / SAMPLE_STEP))
+            n = max(1, math.ceil(length / step))
             t = (np.arange(n) + 0.5) / n
             pts.append(a + t[:, None] * e)
             nrm.append(np.tile([e[1] / length, -e[0] / length], (n, 1)))
         return np.concatenate(pts), np.concatenate(nrm)
+
+    def moved(self, s: float, theta: float, shift: np.ndarray) -> "Polygon":
+        """The polygon under p -> s R(theta) p + shift (a similarity: zoom, rotation, shift)."""
+        return Polygon(self.v @ (s * _rot(theta)).T + shift)
 
     def record(self) -> dict:
         return {"kind": self.kind, "vertices": self.v.round(4).tolist()}
@@ -127,19 +135,23 @@ class Ellipse:
         r = max(self.a, self.b)
         return self.c[0] - r, self.c[1] - r, self.c[0] + r, self.c[1] + r
 
-    def boundary(self) -> tuple[np.ndarray, np.ndarray]:
+    def boundary(self, step: float = SAMPLE_STEP) -> tuple[np.ndarray, np.ndarray]:
         perimeter = math.pi * (3 * (self.a + self.b) - math.sqrt((3 * self.a + self.b) * (self.a + 3 * self.b)))
-        n_fine = max(64, math.ceil(4 * perimeter / SAMPLE_STEP))
+        n_fine = max(64, math.ceil(4 * perimeter / step))
         t = np.linspace(0.0, 2 * math.pi, n_fine + 1)
         local = np.column_stack([self.a * np.cos(t), self.b * np.sin(t)])
         s = np.concatenate([[0.0], np.cumsum(np.hypot(*np.diff(local, axis=0).T))])
-        n = max(8, math.ceil(s[-1] / SAMPLE_STEP))
+        n = max(8, math.ceil(s[-1] / step))
         su = (np.arange(n) + 0.5) * s[-1] / n
         tu = np.interp(su, s, t)
         local = np.column_stack([self.a * np.cos(tu), self.b * np.sin(tu)])
         grad = np.column_stack([local[:, 0] / self.a**2, local[:, 1] / self.b**2])
         grad /= np.linalg.norm(grad, axis=1, keepdims=True)
         return local @ self.R.T + self.c, grad @ self.R.T
+
+    def moved(self, s: float, theta: float, shift: np.ndarray) -> "Ellipse":
+        c = s * _rot(theta) @ self.c + shift
+        return Ellipse(float(c[0]), float(c[1]), self.a * s, self.b * s, self.theta + theta)
 
     def record(self) -> dict:
         return {"kind": self.kind, "center": self.c.round(4).tolist(), "axes": [round(self.a, 4), round(self.b, 4)],
@@ -167,16 +179,19 @@ class Cable:
     def sdf(self, q: np.ndarray) -> np.ndarray:
         return self.distance(q) - self.width / 2
 
-    def centreline(self) -> tuple[np.ndarray, np.ndarray]:
+    def centreline(self, step: float = SAMPLE_STEP) -> tuple[np.ndarray, np.ndarray]:
         pts, nrm = [], []
         for a, b in zip(self.p[:-1], self.p[1:]):
             e = b - a
             length = float(np.hypot(*e))
-            n = max(1, math.ceil(length / SAMPLE_STEP))
+            n = max(1, math.ceil(length / step))
             t = (np.arange(n) + 0.5) / n
             pts.append(a + t[:, None] * e)
             nrm.append(np.tile([e[1] / length, -e[0] / length], (n, 1)))
         return np.concatenate(pts), np.concatenate(nrm)
+
+    def moved(self, s: float, theta: float, shift: np.ndarray) -> "Cable":
+        return Cable(self.p @ (s * _rot(theta)).T + shift, self.width * s)
 
     def record(self) -> dict:
         return {"kind": self.kind, "points": self.p.round(4).tolist(), "width": self.width}
@@ -290,9 +305,10 @@ def _random_colour(rng: np.random.Generator, bg: np.ndarray, low: bool) -> np.nd
     return np.clip(c + (target - c @ weights), 0.02, 0.98)
 
 
-def _random_shape(rng: np.random.Generator, w: int, h: int) -> Polygon | Ellipse:
+def _random_shape(rng: np.random.Generator, w: int, h: int, size_ref: float | None = None) -> Polygon | Ellipse:
+    """A shape centred anywhere in a w x h area, its size relative to size_ref (default: the smaller side)."""
     cx, cy = rng.uniform(-0.05 * w, 1.05 * w), rng.uniform(-0.05 * h, 1.05 * h)
-    r = rng.uniform(0.03, 0.22) * min(w, h) + 15
+    r = rng.uniform(0.03, 0.22) * (min(w, h) if size_ref is None else size_ref) + 15
     if rng.random() < 0.55:
         k = int(rng.integers(3, 9))
         ang = np.sort(rng.uniform(0, 2 * math.pi, k))

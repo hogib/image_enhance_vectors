@@ -1,0 +1,95 @@
+import csv
+import json
+import os
+
+import numpy as np
+import pytest
+
+from image_enhance_vectors import cli, correct, metrics, score_video
+from image_enhance_vectors.synth import Truth
+
+needs_ee_vis = pytest.mark.skipif(not os.access(correct.DEFAULT_EE_VIS, os.X_OK),
+                                  reason="native/build/ee_vis not built (make -C native)")
+NO_SNOW = (np.zeros((0, 2)), np.zeros(0))
+
+
+def test_flicker_zero_for_edges_that_follow_the_motion():
+    rng = np.random.default_rng(0)
+    prev = np.floor(rng.uniform(10, 90, (300, 2))) + 0.5
+    m, b = np.eye(2), np.array([3.0, -2.0])
+    cur = prev @ m.T + b
+    assert score_video.flicker_counts(prev, cur, (m, b), 100, 100, 4, NO_SNOW, NO_SNOW)[0] == 0
+    # the same edges, but the motion ignored: most pixels lose their counterpart
+    u, n = score_video.flicker_counts(prev, cur, (np.eye(2), np.zeros(2)), 100, 100, 4, NO_SNOW, NO_SNOW)
+    assert u / n > 0.5
+
+
+def test_flicker_counts_appearing_and_vanishing_edges():
+    prev = np.array([[20.5, 20.5], [50.5, 50.5]])
+    cur = np.array([[20.5, 20.5], [70.5, 30.5]])
+    assert score_video.flicker_counts(prev, cur, (np.eye(2), np.zeros(2)), 100, 100, 4, NO_SNOW, NO_SNOW) == (2, 4)
+    # snow over the vanished and the new pixel: neither counts
+    snow = (np.array([[50.5, 50.5], [70.5, 30.5]]), np.array([2.0, 2.0]))
+    assert score_video.flicker_counts(prev, cur, (np.eye(2), np.zeros(2)), 100, 100, 4, snow, snow) == (0, 2)
+
+
+def test_score_steps_dont_care_discs():
+    ys = np.arange(10.1, 90, 0.2)
+    xy = np.column_stack([np.full_like(ys, 50.3), ys]).astype(np.float32)
+    n = len(xy)
+    z2, z1 = np.zeros((0, 2), np.float32), np.zeros(0, np.float32)
+    t = Truth(100, 100, xy, np.tile(np.float32([1, 0]), (n, 1)), np.full(n, 99, np.float32),
+              np.full(n, 99, np.float32), np.zeros(n, np.int16), z2, z2, z1, z1, z1, np.zeros(0, np.int16))
+    mask = np.zeros((100, 100), bool)
+    mask[10:90, 50] = True
+    mask[30, 20] = True  # a snow speck found as an edge
+    base = metrics.score_steps(mask, t, d=1, min_contrast=8)
+    assert base == metrics.Counts(80, 81, 80)
+    # a disc on the speck excuses it, and nothing else changes
+    speck = metrics.score_steps(mask, t, d=1, min_contrast=8, dont_care_xy=np.array([[20.5, 30.5]]),
+                                dont_care_r=np.array([1.5]))
+    assert speck == metrics.Counts(80, 80, 80)
+    # a disc on the edge: the 5 truth pixels within r + 1 = 2.5 px are no longer required, and the output pixels
+    # there are not counted against precision
+    on_edge = metrics.score_steps(mask, t, d=1, min_contrast=8, dont_care_xy=np.array([[50.5, 60.5]]),
+                                  dont_care_r=np.array([1.5]))
+    assert on_edge.n_truth == 75 and on_edge.recall == 1 and on_edge.n_pred <= 77
+
+
+@pytest.fixture(scope="module")
+def tiny_video_set(tmp_path_factory):
+    out = tmp_path_factory.mktemp("sv") / "set"
+    assert cli.main(["synth-video", "--out", str(out), "--split", "dev", "--n", "2", "--seconds", "0.2",
+                     "--fps", "30", "--width", "160", "--height", "96", "--workers", "2"]) == 0
+    return out
+
+
+def test_synth_video_cli(tiny_video_set):
+    assert (tiny_video_set / "DONE").exists()
+    prov = json.loads((tiny_video_set / "provenance.json").read_text())
+    assert prov["n_written"] == 2 and prov["parameters"]["n_frames"] == 6
+    assert len(list((tiny_video_set / "c2000000" / "frames").glob("*.jpg"))) == 6
+
+
+@needs_ee_vis
+def test_score_video_cli(tiny_video_set, tmp_path):
+    best = tmp_path / "best.csv"
+    with open(best, "w", newline="") as f:
+        w = csv.writer(f)
+        w.writerow(["input", "arm", "scale", "d", "sigma", "low"])
+        w.writerow(["degraded", "A", 1, 1.0, 1.0, 28])
+        w.writerow(["eeye", "C", 2, 2.0, 0.0, 80])
+    out = tmp_path / "run"
+    assert cli.main(["score-video", "--set", str(tiny_video_set), "--settings", str(best), "--out", str(out),
+                     "--workers", "2"]) == 0
+    assert (out / "DONE").exists()
+    with open(out / "per_frame.csv") as f:
+        rows = list(csv.DictReader(f))
+    assert len(rows) == 2 * 6 * 2
+    assert all(int(r["blink_pairs"]) == 0 for r in rows if r["frame"] == "0")
+    assert any(int(r["blink_pairs"]) > 0 for r in rows if r["frame"] != "0")
+    with open(out / "summary.csv") as f:
+        summary = list(csv.DictReader(f))
+    assert len(summary) == 2
+    for r in summary:
+        assert 0 <= float(r["f"]) <= 1 and 0 <= float(r["blink"]) <= 1 and 0 <= float(r["flicker"]) <= 1

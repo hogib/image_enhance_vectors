@@ -168,8 +168,12 @@ def _near(points: np.ndarray, targets: np.ndarray, radius: np.ndarray | float) -
 
 
 def score_steps(pred_mask: np.ndarray, truth: Truth, *, d: float, min_contrast: float, contrast: str = "water",
-                border: float = 4.0) -> Counts:
-    """Step-edge counts of a full-resolution binary edge map against the synthetic truth."""
+                border: float = 4.0, dont_care_xy: np.ndarray | None = None,
+                dont_care_r: np.ndarray | None = None) -> Counts:
+    """Step-edge counts of a full-resolution binary edge map against the synthetic truth.
+
+    dont_care_xy / dont_care_r: extra discs (e.g. marine snow) where truth is not required (truth pixels within
+    r + 1 px) and an unmatched output edge within r + d px is not counted as false."""
     if pred_mask.shape != (truth.height, truth.width):
         raise ValueError(f"edge map is {pred_mask.shape[::-1]}, truth is {(truth.width, truth.height)}")
     w, h = truth.width, truth.height
@@ -177,11 +181,18 @@ def score_steps(pred_mask: np.ndarray, truth: Truth, *, d: float, min_contrast: 
     pred = pred[_inside_border(pred, w, h, border)]
     tpx, tc = points_to_pixels(truth.step_xy, truth.step_contrast(contrast), w, h)
     inside = _inside_border(tpx, w, h, border)
-    valid = tpx[inside & (tc >= min_contrast)]
-    dont_care = tpx[tc < min_contrast]
+    faint = tc < min_contrast
+    has_discs = dont_care_xy is not None and dont_care_r is not None and len(dont_care_xy) > 0
+    under_disc = _near(tpx, dont_care_xy, dont_care_r + 1.0) if has_discs else np.zeros(len(tpx), bool)
+    valid = tpx[inside & ~faint & ~under_disc]
+    # Faint truth anywhere, and truth under a disc, excuse a nearby output edge. Strong truth in the border band
+    # does not (the M1 rule; kept so that M1's counts stand).
+    dont_care = tpx[faint | under_disc]
     matched = match(pred, valid, d)
     loose = pred[~matched]
     dropped = _near(loose, dont_care, d) | _near(loose, truth.line_xy.astype(np.float64), truth.line_width / 2 + d)
+    if has_discs:
+        dropped |= _near(loose, dont_care_xy, dont_care_r + d)
     return Counts(int(matched.sum()), len(pred) - int(dropped.sum()), len(valid))
 
 
