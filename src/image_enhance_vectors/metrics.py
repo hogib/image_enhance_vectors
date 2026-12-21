@@ -18,8 +18,6 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 import numpy as np
-from scipy.sparse import csr_matrix
-from scipy.sparse.csgraph import maximum_bipartite_matching
 from scipy.spatial import cKDTree
 
 from .synth import Truth
@@ -72,19 +70,82 @@ def _inside_border(xy: np.ndarray, width: int, height: int, border: float) -> np
             (xy[:, 1] >= border) & (xy[:, 1] < height - border))
 
 
+def max_bipartite_matching(adj: list[list[int]], n_right: int) -> list[int]:
+    """Maximum-cardinality matching of a bipartite graph by Hopcroft-Karp: adj[u] lists the right nodes of left
+    node u. Returns, per left node, its matched right node or -1.
+
+    Written here instead of scipy.sparse.csgraph.maximum_bipartite_matching, which (scipy 1.18.1) never returned on
+    a 6235 x 5559 graph with 16344 edges from this scoring (dev scene s0000024), while the same graph transposed
+    returned at once. Checked against a vertex cover of equal size (Koenig) in tests/test_metrics.py.
+    """
+    n_left = len(adj)
+    match_l = [-1] * n_left
+    match_r = [-1] * n_right
+    for u in range(n_left):  # greedy start: most nodes of a geometric graph are matched here
+        for v in adj[u]:
+            if match_r[v] == -1:
+                match_l[u], match_r[v] = v, u
+                break
+    while True:
+        # BFS: layers of left nodes from the free ones, alternating unmatched and matched edges
+        dist = [-1] * n_left
+        queue = [u for u in range(n_left) if match_l[u] == -1]
+        for u in queue:
+            dist[u] = 0
+        found = False
+        qi = 0
+        while qi < len(queue):
+            u = queue[qi]
+            qi += 1
+            for v in adj[u]:
+                w = match_r[v]
+                if w == -1:
+                    found = True
+                elif dist[w] == -1:
+                    dist[w] = dist[u] + 1
+                    queue.append(w)
+        if not found:
+            return match_l
+        # DFS along the layers from each free left node, iteratively; augment at the first free right node
+        ptr = [0] * n_left
+        for s in range(n_left):
+            if match_l[s] != -1:
+                continue
+            stack, chosen = [s], []
+            while stack:
+                u = stack[-1]
+                nbrs = adj[u]
+                advanced = False
+                while ptr[u] < len(nbrs):
+                    v = nbrs[ptr[u]]
+                    ptr[u] += 1
+                    w = match_r[v]
+                    if w == -1:
+                        chosen.append(v)
+                        for uu, vv in zip(stack, chosen):  # flip the path
+                            match_l[uu], match_r[vv] = vv, uu
+                        stack = []
+                        advanced = True
+                        break
+                    if dist[w] == dist[u] + 1:
+                        chosen.append(v)
+                        stack.append(w)
+                        advanced = True
+                        break
+                if not advanced:
+                    dist[u] = -1  # dead end for this phase
+                    stack.pop()
+                    if chosen:
+                        chosen.pop()
+
+
 def match(pred: np.ndarray, truth: np.ndarray, d: float) -> np.ndarray:
     """Maximum one-to-one matching of predicted to truth points within distance d. Returns, per predicted point,
     whether it is matched."""
     if not len(pred) or not len(truth):
         return np.zeros(len(pred), bool)
-    nbrs = cKDTree(pred).query_ball_tree(cKDTree(truth), r=d + 1e-9)
-    lens = np.fromiter((len(n) for n in nbrs), np.int64, len(nbrs))
-    if not lens.sum():
-        return np.zeros(len(pred), bool)
-    rows = np.repeat(np.arange(len(pred)), lens)
-    cols = np.fromiter((c for n in nbrs for c in n), np.int64, int(lens.sum()))
-    graph = csr_matrix((np.ones(len(rows), np.int8), (rows, cols)), shape=(len(pred), len(truth)))
-    return maximum_bipartite_matching(graph, perm_type="column") >= 0
+    adj = cKDTree(pred).query_ball_tree(cKDTree(truth), r=d + 1e-9)
+    return np.array(max_bipartite_matching(adj, len(truth))) >= 0
 
 
 def match_counts(pred: np.ndarray, truth: np.ndarray, d: float) -> Counts:

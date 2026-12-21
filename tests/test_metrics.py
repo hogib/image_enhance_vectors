@@ -1,3 +1,5 @@
+from pathlib import Path
+
 import numpy as np
 import pytest
 
@@ -112,3 +114,74 @@ def test_points_to_pixels_keeps_max():
     px, v = metrics.points_to_pixels(np.array([[3.2, 4.7], [3.9, 4.1], [7.0, 1.0]]), np.array([1.0, 5.0, 2.0]), 10, 10)
     assert px.tolist() == [[7.5, 1.5], [3.5, 4.5]]
     assert v.tolist() == [2.0, 5.0]
+
+
+def koenig_cover(adj, n_right, match_l):
+    """A vertex cover built from a matching by Koenig's construction. It is a cover of the same size as the
+    matching exactly when the matching is maximum, which certifies the matching without another matcher."""
+    match_r = [-1] * n_right
+    for u, v in enumerate(match_l):
+        if v != -1:
+            assert match_r[v] == -1, "right node matched twice"
+            match_r[v] = u
+    z_left = {u for u, v in enumerate(match_l) if v == -1}
+    z_right = set()
+    stack = list(z_left)
+    while stack:
+        u = stack.pop()
+        for v in adj[u]:
+            if v not in z_right:
+                z_right.add(v)
+                w = match_r[v]
+                if w != -1 and w not in z_left:
+                    z_left.add(w)
+                    stack.append(w)
+    cover_left = set(range(len(adj))) - z_left
+    for u, nbrs in enumerate(adj):
+        for v in nbrs:
+            assert u in cover_left or v in z_right, "not a cover"
+    return len(cover_left) + len(z_right)
+
+
+def check_maximum(adj, n_right):
+    match_l = metrics.max_bipartite_matching(adj, n_right)
+    for u, v in enumerate(match_l):
+        assert v == -1 or v in adj[u], "matched along a non-edge"
+    size = sum(v != -1 for v in match_l)
+    assert koenig_cover(adj, n_right, match_l) == size
+    return size
+
+
+@pytest.mark.parametrize("seed", range(40))
+def test_matching_is_maximum_on_random_graphs(seed):
+    rng = np.random.default_rng(seed)
+    n_left, n_right = int(rng.integers(1, 60)), int(rng.integers(1, 60))
+    p = rng.uniform(0.01, 0.3)
+    adj = [sorted(set(rng.choice(n_right, rng.binomial(n_right, p)).tolist())) for _ in range(n_left)]
+    check_maximum(adj, n_right)
+
+
+@pytest.mark.parametrize("seed", range(5))
+def test_matching_is_maximum_on_geometric_graphs(seed):
+    # The kind of graph scoring builds: noisy edge pixels against a few truth curves, within 2 px.
+    from scipy.spatial import cKDTree
+    rng = np.random.default_rng(seed)
+    truth = np.column_stack([np.full(300, 50.5), np.arange(300) + 0.5])
+    truth = np.concatenate([truth, truth + [3, 0]])
+    pred = np.floor(np.concatenate([truth + rng.normal(0, 1.0, truth.shape), rng.uniform(0, 300, (400, 2))])) + 0.5
+    adj = cKDTree(pred).query_ball_tree(cKDTree(truth), r=2 + 1e-9)
+    assert check_maximum(adj, len(truth)) > 300
+
+
+def test_matching_on_the_graph_that_hung_scipy():
+    with np.load(Path(__file__).parent / "data" / "scipy_hang_graph.npz") as z:
+        indptr, indices, n_right = z["indptr"], z["indices"], int(z["n_right"])
+    adj = [indices[indptr[i]:indptr[i + 1]].tolist() for i in range(len(indptr) - 1)]
+    assert check_maximum(adj, n_right) == 3376  # what scipy returned for the transposed graph
+
+
+def test_matching_edge_cases():
+    assert metrics.max_bipartite_matching([], 3) == []
+    assert metrics.max_bipartite_matching([[], []], 0) == [-1, -1]
+    # greedy would take 0-0 and leave 1 unmatched; the maximum flips it
+    assert sorted(metrics.max_bipartite_matching([[0, 1], [0]], 2)) == [0, 1]
