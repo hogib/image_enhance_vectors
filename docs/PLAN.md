@@ -137,19 +137,37 @@ Threshold the edge map (or use non-maximum suppression on a CNN probability map)
 8-connected chains, split at junctions and endpoints, drop chains shorter than a minimum length, and simplify each
 chain to a polyline by recursive split at the point of largest least-squares residual.
 
-### Refine (step 5)
-For each segment, scaled to full-res coordinates:
-1. Sample points along it every k full-res pixels.
-2. At each point, sample the full-res luma gradient along the segment's normal over ±r pixels (r ≈ s + 1), with
-   bilinear interpolation.
-3. Take the gradient peak; fit a parabola through it and its neighbours for the sub-pixel position. Reject the
-   point if the peak is at the band's end, or weaker than a threshold.
-4. Fit the segment to the accepted points by total least squares, robustly (Huber weights, a few IRLS iterations).
-5. If the largest residual exceeds τ, split there and refit both halves; merge neighbours that become collinear.
-6. Drop a segment with too few accepted points. Refinement therefore also verifies edges: a false edge from the
-   coarse pass finds no gradient at full res.
+### Refine (step 5), revised 2026-12-21
+Two variants are built and compared on the synthetic sets; the numbers decide.
 
-Parameters (k, r, threshold, τ, minimum support) are set on dev data only, and fixed at the freeze.
+**Baseline: peaks, then lines.** Along each traced chain, every k full-res pixels, read the luma profile across the
+edge (±r px along the normal, r ≈ s + 1, a few neighbouring profiles averaged). Take the gradient peak nearest the
+predicted position (parabola for the sub-pixel part), reject weak or band-end peaks and peaks of the wrong polarity.
+Fit straight lines through the accepted points by robust total least squares (Huber, IRLS); split where the
+residual exceeds τ; rejoin neighbours at their intersection; drop segments with too little support.
+
+**Candidate: measured offsets with uncertainty, then one penalized least squares per chain.**
+1. *Measurement.* At control points every k px along the chain, fit a blurred-step model (two levels, position,
+   blur width) to the averaged profile by least squares on the pixel values. This gives each point a normal offset
+   m_i **and its variance** (from the fit's residual and slope), instead of a hard peak decision. A point whose fit
+   is not significant (step height against its standard error) gets weight zero. Only the offset along the normal
+   is estimated: along the edge, position is not observable locally (the aperture problem).
+2. *Geometry.* The chain's offsets d_i minimise
+   Σ w_i (d_i − m_i)² + λ Σ (d_{i−1} − 2 d_i + d_{i+1})², with w_i = 1 / variance: confident points are followed,
+   weak ones are bridged by their neighbours, with a robust weight on the bending term so corners are not rounded.
+   One banded linear solve per chain, O(n); no split and merge rules.
+3. *Verification.* A chain (or a run of it) whose points are mostly insignificant is dropped.
+4. *Video (H4).* Add Σ q_i (d_i − d_i^pred)², the previous frame's result moved by the image motion, with q_i from
+   its variance: a Kalman filter in information form, per control point. A crisp edge follows its measurement (no
+   lag); a faint one leans on its history (no shimmer). Detection of new edges need not run every frame.
+
+Why not one state per straight segment (proposed first): segments split and merge differently from frame to frame,
+so "the same segment" is not defined, while control points along a curve are.
+
+Refinement reads **linear-light raw luma** by default, not the corrected picture (design review, point 3); the
+corrected picture is the ablation. Thresholds are signal-to-noise ratios, not grey levels.
+
+Parameters (k, r, λ, significance level, averaging window) are set on dev data only, and fixed at the freeze.
 
 ### Overlay (step 6)
 Anti-aliased lines in one colour over the corrected frame. In eeye this means writing chroma at edge pixels only,
@@ -202,7 +220,7 @@ To be fixed by the user before any held-out data is opened:
 | M0 | Synthetic generator, metrics, tests; copy in the eeye correction (`ee_vis`) with provenance | scored synthetic dev set (done) |
 | M0b | Synthetic video generator with per-frame truth and true motion; video scoring (stability, latency) | synthetic dev video set |
 | M1 | Arms A and C | how much a plain downscale loses, at s = 2 and 4 |
-| M2 | Vectorize and refine; arm E, per frame and carried from frame to frame (H4) | H1 and H4 tested with Canny, before any CNN |
+| M2 | Vectorize and refine (two variants, section 5); arm E per frame and carried between frames (H4); also on full-resolution Canny (section 10, point 2) | H1 and H4 tested with Canny, before any CNN |
 | M3 | Read the CNN candidates, export, time on the Pi | one or two CNNs that fit the budget |
 | M4 | Arms B, D, F on dev video; ablations | dev results, parameters chosen |
 | M5 | Freeze (section 7), then the held-out run | test results |
@@ -232,3 +250,44 @@ tests/
 
 Dependencies (`uv add`): numpy, opencv-contrib-python-headless, onnxruntime, scikit-image; pytest in dev; the
 export group (CPU PyTorch, onnx) as in uie_bench.
+
+## 10. Design review, 2026-12-21
+
+A pass over the whole design by Claude (Fable 5.2) at the user's request. Open until each point is decided.
+
+1. **Scoring bug: the F-measure has an angle-dependent ceiling.** Truth is rasterised as every pixel the edge
+   touches (a 4-connected staircase), output edges are thin. A perfect detection of a perfect straight edge scores
+   recall 0.82 at 15° and precision 0.95 at 30° (checked on rendered edges; 1.00 at 0° and 45°). Every arm is hit,
+   thin vector output most. Fix: thin both sides to minimal 8-connected lines before matching, then rerun M1 and
+   the video baseline. Rankings so far probably stand; the numbers will move.
+2. **With Canny as the detector the pipeline has no cost case.** Full-resolution Canny is a few ms in eeye and
+   already scores F 0.956 and flicker 0.05 on synthetic video. Downscaling pays only for an expensive detector
+   (the CNN). So: (a) add the arm *full-resolution Canny + vectors + temporal filter*, which may be a product by
+   itself; (b) the pipeline's case rests on the CNN, untested so far.
+3. **Refining against the corrected picture gains nothing in theory.** A pointwise monotone map (gamma, stretch,
+   CLAHE) scales signal and noise by the same local slope: signal-to-noise is unchanged, and the bent step biases a
+   symmetric model. The correction helps a fixed-threshold detector (it equalises contrast across the frame); a
+   least-squares fit does not need it. Expectation to verify: raw linear luma is as good or better, and removes the
+   gamma bias from localization.
+4. **Thin cables at 1/4 may be a detector problem, not lost information.** Area downscaling divides a thin line's
+   contrast by s/w but the noise by s: per-pixel signal-to-noise of a 1 px cable is about the same at 1/4 as at
+   full resolution. Canny looks for steps with one threshold; a ridge detector at low resolution, with a ridge
+   model in refinement, should recover cables. The M1 conclusion ("lost before refinement can act") was too strong.
+5. **Budget tension, and a way out.** Cables favour s = 2 with Canny; a CNN at 640×360 on a Pi 4 is unlikely to fit
+   a frame period (MobileIE at 256² took 76 ms). With vectors tracked every frame by cheap refinement, the detector
+   need not run every frame: a slow detector proposes edges (a few Hz), the tracker keeps them at frame rate. The
+   early objection to "every Nth frame" (edges drift off the picture) applied to raster maps, not to tracked
+   vectors. This makes the vectors the core of the design, not an upsampling trick. Time a candidate CNN on the Pi
+   early: it decides the architecture.
+6. **Synthetic scenes are too easy for H2.** Clean shapes on soft texture give Canny F 0.96; a CNN's advantage is
+   ignoring structure that is not an object edge. Add distractors that are real intensity edges but not truth:
+   caustics (moving light patterns), sand ripples, denser snow. Without them H2 cannot show.
+7. **Synthetic video flatters tracking.** One plane, one similarity: no parallax, no independently moving things.
+   Add parallax by range (objects already have ranges) and a few moving objects, and check on AQUALOC dev video
+   early rather than at the end.
+8. **No uncertainty on any reported number.** Per-clip F spans 0.63–0.96; differences of 0.02 (eeye against
+   degraded) may be noise. Add paired bootstrap intervals over scenes and clips (per-image rows are stored).
+9. **Smaller points.** Blink toggles when an edge sits exactly at distance d (add hysteresis). The don't-care rule
+   uses contrast in grey levels although visibility depends on contrast over noise. Each tolerance picks its own
+   setting, a deployed system has one. Whether a pilot wants edges at all is untested: the overlay option for
+   eeye's existing Canny (the first proposal of this project) is still the cheapest check.
