@@ -195,3 +195,37 @@ when the tree was dirty, `uncommitted.patch`. Entries are drafted by Claude (Opu
     2 px gate, texture): to be broken down by contrast and with a robust statistic.
   - *Vectors on full-resolution Canny score below vectors on 1/2* (0.855 against 0.904 at d = 1), with sigma on the
     grid edge: to be read after the wider grid.
+
+## 2026-12-21: M2a rerun with a wider grid
+
+- `uv run image-enhance-vectors score-refine --set data/synth-dev --out runs/2026-12-21-m2a-refine-grid2
+  --sigmas 0,0.5,1,1.4,2 --lows 14,20,28,40,57,80,113 --workers 8`, commit `2beac32`, clean tree; 200 scenes,
+  1 h 28 min. Supersedes `runs/2026-12-21-m2a-refine` (same code path, narrower grid).
+- F at the best setting, model fit, 95 % intervals over scenes; A and C from `runs/2026-12-21-m1-canny-thin`:
+
+  | input | d | A (full res) | E, full res | C, 1/2 | **E, 1/2** | C, 1/4 | **E, 1/4** |
+  |---|---|---|---|---|---|---|---|
+  | eeye | 1 | 0.832 | 0.904 (0.892–0.916) † | 0.753 | **0.907** (0.898–0.916) † | 0.602 | **0.894** (0.883–0.904) |
+  | eeye | 2 | 0.965 | 0.944 (0.936–0.951) † | 0.920 | 0.948 (0.940–0.955) | 0.739 | 0.922 (0.914–0.930) |
+  | degraded | 1 | 0.860 | 0.864 (0.850–0.876) | 0.753 | **0.890** (0.878–0.902) | 0.571 | **0.874** (0.862–0.886) |
+  | degraded | 2 | 0.955 | 0.898 (0.887–0.908) | 0.912 | 0.928 (0.920–0.936) | 0.706 | 0.902 (0.891–0.912) |
+
+  † best setting at sigma 2, the largest in the grid.
+- **The 1/2 and 1/4 numbers did not move** (eeye: 0.904 → 0.907 at d = 1, 0.948 and 0.922/0.894 unchanged). The
+  threshold is no longer on an edge anywhere (best low 20 on degraded, 40–57 on eeye, grid from 14).
+- **E on full-resolution Canny was understated by the narrow grid**: 0.855 → 0.904 at d = 1 on eeye, 0.893 → 0.944
+  at d = 2. It now equals E at 1/2 within the intervals. The best smoothing is the same in full-resolution pixels:
+  sigma 2 at full resolution, sigma 1 at 1/2 (sigma 1 at 1/4 is sigma 4). So downscaling is not what helps; heavy
+  smoothing before Canny is, and downscaling is the cheap way to get it. The accuracy case for 1/2 over full
+  resolution is gone; what is left is cost.
+- **The two sigma flags do not matter for F.** The surface is flat at the top (eeye, d = 1, 1/2: sigma 1 / low 57
+  0.904, sigma 1.4 / low 57 0.906, sigma 2 / low 40 0.907). They matter for cables: at sigma 2 on 1/2, cable recall
+  falls to 0.04 (1 px) and 0.13 (2 px), against 0.21 and 0.46 at sigma 1 for the same F. F does not see cables
+  (they are don't-care), so the selection rule picks a setting that deletes them. The setting for 1/2 should be
+  sigma 1 / low 57, or the rule has to count cables.
+- **Against full-resolution Canny (A):** E is ahead at d = 1 (eeye: +0.07; degraded: +0.03 at 1/2, +0.01 at 1/4) and
+  behind at d = 2 (eeye: −0.02 at 1/2, −0.04 at 1/4; degraded: −0.03, −0.05). The gain is position and precision;
+  the loss at d = 2 is recall (edges the low-resolution detector never found, plus chains the refinement drops).
+- **Degraded input is 0.02–0.04 below eeye input at every scale and tolerance**: the correction helps the detector.
+- **Unchanged problems:** cable recall under the model fit (1/2, d = 2: 1 px 0.34, 2 px 0.48; C at 1/2: 0.68, 0.86;
+  peak: 0.60, 0.72); localization 0.25–0.27 px RMS (peak 0.28–0.31).
