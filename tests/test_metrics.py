@@ -50,9 +50,30 @@ def test_tolerance():
     assert metrics.score_steps(column_mask(51), t, d=0.5, min_contrast=10).f == 0
 
 
-def test_one_to_one_matching_penalises_thick_edges():
+def test_thick_edges_are_thinned_before_matching():
     c = metrics.score_steps(column_mask(49, 50, 51), make_truth(), d=1, min_contrast=10)
-    assert c.recall == 1 and c.precision == pytest.approx(1 / 3)
+    assert c.precision == 1 and c.n_pred == 78 and c.matched == 78  # thinning a bar also trims its two ends
+
+
+def test_no_angle_dependent_ceiling():
+    # A thin 8-connected line on a straight truth edge scores 1 whatever the angle; counting every pixel the edge
+    # touches as truth capped recall at 0.82 for a 15 degree edge.
+    import math
+    for deg in (0, 15, 30, 45, 60, 75, 90):
+        th = math.radians(deg)
+        c0, t = np.array([50.3, 50.7]), np.array([math.cos(th), math.sin(th)])
+        s = np.arange(-35, 35, 0.2)
+        xy = (c0 + s[:, None] * t).astype(np.float32)
+        n = len(xy)
+        z2, z1 = np.zeros((0, 2), np.float32), np.zeros(0, np.float32)
+        truth = Truth(W, H, xy, np.tile(np.float32([-t[1], t[0]]), (n, 1)), np.full(n, 99, np.float32),
+                      np.full(n, 99, np.float32), np.zeros(n, np.int16), z2, z2, z1, z1, z1, np.zeros(0, np.int16))
+        mask = np.zeros((H, W), np.uint8)
+        a, b = c0 - 35 * t, c0 + 35 * t
+        import cv2
+        cv2.line(mask, (int(a[0]), int(a[1])), (int(b[0]), int(b[1])), 1, 1)
+        c = metrics.score_steps(mask > 0, truth, d=1, min_contrast=8)
+        assert c.precision > 0.97 and c.recall > 0.97, (deg, c)
 
 
 def test_false_positives_count():

@@ -2,7 +2,8 @@
 
 Coordinates follow synth.py: (x, y), pixel (i, j) centred at (j + 0.5, i + 0.5).
 
-- **Step edges.** Predicted edge pixels are matched one-to-one to truth edge pixels within a tolerance of d px
+- **Step edges.** Both the output map and the truth are thinned to minimal 8-connected lines; then predicted edge
+  pixels are matched one-to-one to truth edge pixels within a tolerance of d px
   (maximum bipartite matching), so a 3-px-wide response to a 1-px edge earns one match, not three. Precision is
   matches / predicted pixels, recall matches / truth pixels. Scores are returned as counts, so a dataset is scored by
   summing counts over images before dividing (a single threshold for the whole set, as the F-measure at the
@@ -19,6 +20,7 @@ from dataclasses import dataclass
 
 import numpy as np
 from scipy.spatial import cKDTree
+from skimage.morphology import thin
 
 from .synth import Truth
 
@@ -177,9 +179,19 @@ def score_steps(pred_mask: np.ndarray, truth: Truth, *, d: float, min_contrast: 
     if pred_mask.shape != (truth.height, truth.width):
         raise ValueError(f"edge map is {pred_mask.shape[::-1]}, truth is {(truth.width, truth.height)}")
     w, h = truth.width, truth.height
-    pred = mask_to_xy(pred_mask)
+    pred = mask_to_xy(thin(pred_mask))
     pred = pred[_inside_border(pred, w, h, border)]
     tpx, tc = points_to_pixels(truth.step_xy, truth.step_contrast(contrast), w, h)
+    # Truth as minimal 8-connected lines, like the thinned output: counting every pixel an edge touches (a
+    # 4-connected staircase) against thin output put an angle-dependent ceiling on recall (0.82 at 15 degrees).
+    # Thinning does not depend on the scoring parameters, so it is kept on the truth object.
+    cache = truth.__dict__.setdefault("_thin_cache", {})
+    if "kept" not in cache:
+        tmask = np.zeros((h, w), bool)
+        ti, tj = (tpx[:, 1] - 0.5).astype(np.int64), (tpx[:, 0] - 0.5).astype(np.int64)
+        tmask[ti, tj] = True
+        cache["kept"] = thin(tmask)[ti, tj]
+    tpx, tc = tpx[cache["kept"]], tc[cache["kept"]]
     inside = _inside_border(tpx, w, h, border)
     faint = tc < min_contrast
     has_discs = dont_care_xy is not None and dont_care_r is not None and len(dont_care_xy) > 0
