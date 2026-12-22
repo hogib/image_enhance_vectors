@@ -5,6 +5,7 @@
   image-enhance-vectors synth-video ...   synthetic video clips with per-frame truth (synth_video.py)
   image-enhance-vectors score-video ...   arms at fixed settings on synthetic video (score_video.py)
   image-enhance-vectors score-refine ...  arm E on a synthetic set: vectorize and refine (score_refine.py)
+  image-enhance-vectors time-stages ...   wall time of each stage of arm E, one setting per scale (timing.py)
 
 Every command writes into OUT.tmp, with provenance.json and a run.log to tail -f, and renames it to OUT with a DONE
 file at the end. It exits nonzero if it produced nothing.
@@ -12,13 +13,17 @@ file at the end. It exits nonzero if it produced nothing.
 from __future__ import annotations
 
 import argparse
+import csv
 import functools
+import os
 import sys
 import time
 from concurrent.futures import ProcessPoolExecutor, as_completed
 from pathlib import Path
 
-from . import correct, refine, runinfo, score, score_refine, score_video, synth, synth_video
+import cv2
+
+from . import correct, refine, runinfo, score, score_refine, score_video, synth, synth_video, timing
 from .frames import sha256_file
 
 
@@ -262,6 +267,89 @@ def cmd_score_video(args: argparse.Namespace, argv: list[str]) -> int:
     return 0
 
 
+def _cpu_model() -> str | None:
+    try:
+        for line in open("/proc/cpuinfo"):
+            if line.startswith("model name"):
+                return line.split(":", 1)[1].strip()
+    except OSError:
+        pass
+    return None
+
+
+def cmd_time_stages(args: argparse.Namespace, argv: list[str]) -> int:
+    try:
+        names = score.list_scenes(args.set)
+    except FileNotFoundError as e:
+        print(e, file=sys.stderr)
+        return 2
+    if args.limit:
+        names = names[: args.limit]
+    if args.input not in score.INPUTS or args.measurement not in ("model", "peak", "ridge"):
+        print("unknown input or measurement", file=sys.stderr)
+        return 2
+    with open(args.settings, newline="") as f:
+        setting = {int(r["scale"]): (float(r["sigma"]), float(r["low"])) for r in csv.DictReader(f)
+                   if r["input"] == args.input and r["refine_on"] == "raw" and r["measurement"] == args.measurement
+                   and float(r["d"]) == args.d}
+    missing = [s for s in args.scales if s not in setting]
+    if missing:
+        print(f"{args.settings} has no setting for scale(s) {missing} ({args.input}, {args.measurement}, "
+              f"d = {args.d:g})", file=sys.stderr)
+        return 2
+    try:
+        tmp = runinfo.start(args.out)
+    except FileExistsError as e:
+        print(e, file=sys.stderr)
+        return 2
+    params = {"set": str(args.set), "scenes": len(names), "input": args.input, "measurement": args.measurement,
+              "d": args.d, "settings": {str(s): {"sigma": setting[s][0], "low": setting[s][1]} for s in args.scales},
+              "repeats": args.repeats, "opencv_threads": 1, "cpu": _cpu_model(), "cpus": os.cpu_count(),
+              "load_average_at_start": list(os.getloadavg()),
+              "thread_env": {k: os.environ.get(k) for k in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS",
+                                                              "MKL_NUM_THREADS")},
+              "refine_params": {**refine.Params().__dict__, "radius": "scale + 1"}}
+    inputs = [{"path": str(args.settings), "sha256": sha256_file(args.settings)},
+              {"path": str(args.set / "provenance.json"), "sha256": sha256_file(args.set / "provenance.json")}]
+    inputs += [{"path": str(args.set / f"{n}.png"), "sha256": sha256_file(args.set / f"{n}.png")} for n in names]
+    if args.input == "eeye":
+        inputs.append({"path": str(correct.DEFAULT_EE_VIS), "sha256": sha256_file(correct.DEFAULT_EE_VIS)})
+    prov = runinfo.provenance(argv, params, inputs)
+    runinfo.write_provenance(tmp, prov)
+    log = runinfo.Log(tmp / "run.log")
+    log(f"time-stages: {len(names)} scenes from {args.set}, scales {list(args.scales)}, {args.repeats} repeats, "
+        f"one thread, into {tmp}")
+    rows: list[dict] = []
+    t0 = time.monotonic()
+    for i, n in enumerate(names, 1):
+        raw = cv2.imread(str(args.set / f"{n}.png"), cv2.IMREAD_COLOR)
+        if raw is None:
+            log(f"cannot read {args.set / n}.png")
+            return 1
+        detect = correct.enhance([raw], still=True)[0] if args.input == "eeye" else raw
+        for s in args.scales:
+            sigma, low = setting[s]
+            t, points = timing.time_scene(raw, detect, s, sigma, low, args.measurement, args.repeats)
+            rows += [{"scene": n, "scale": s, "sigma": sigma, "low": low, "width": raw.shape[1],
+                      "height": raw.shape[0], "points": points, "stage": stage, "ms": 1e3 * sec}
+                     for stage, sec in t.items()]
+        elapsed = time.monotonic() - t0
+        log(f"scene {i}/{len(names)} {n}; elapsed {runinfo.fmt_s(elapsed)}, "
+            f"ETA {runinfo.fmt_s(elapsed / i * (len(names) - i))}")
+    if not rows:
+        log("time-stages: nothing produced")
+        return 1
+    summary = timing.summarize(rows)
+    score.write_csv(tmp / "per_scene.csv", rows)
+    score.write_csv(tmp / "timing.csv", summary)
+    (tmp / "timing.md").write_text(timing.markdown(summary))
+    log("per stage, over the scenes:\n" + timing.markdown(summary))
+    prov["parameters"]["load_average_at_end"] = list(os.getloadavg())
+    prov["n_rows"] = len(rows)
+    runinfo.finish(tmp, args.out, prov, log)
+    return 0
+
+
 def cmd_score_refine(args: argparse.Namespace, argv: list[str]) -> int:
     try:
         names = score.list_scenes(args.set)
@@ -396,10 +484,23 @@ def main(argv: list[str] | None = None) -> int:
     e.add_argument("--workers", type=int, default=4)
     e.add_argument("--limit", type=int, default=0, help="score only the first N scenes (0: all)")
 
+    ts = sub.add_parser("time-stages", help="wall time of each stage of arm E, one setting per scale, one thread")
+    ts.add_argument("--set", type=Path, required=True, help="a finished synthetic set (from synth)")
+    ts.add_argument("--settings", type=Path, required=True, help="best.csv of a score-refine run")
+    ts.add_argument("--out", type=Path, required=True, help="output folder (new or empty)")
+    ts.add_argument("--input", default="eeye", help="what the detector reads: degraded or eeye")
+    ts.add_argument("--measurement", default="ridge")
+    ts.add_argument("--d", type=float, default=2.0, help="the tolerance whose best setting is taken")
+    ts.add_argument("--scales", type=_ints, default=(1, 2, 4))
+    ts.add_argument("--repeats", type=int, default=3)
+    ts.add_argument("--limit", type=int, default=0, help="time only the first N scenes (0: all)")
+
     args = ap.parse_args(argv)
     full_argv = ["image-enhance-vectors", *argv]
     if args.cmd == "synth":
         return cmd_synth(args, full_argv)
+    if args.cmd == "time-stages":
+        return cmd_time_stages(args, full_argv)
     if args.cmd == "score-refine":
         return cmd_score_refine(args, full_argv)
     if args.cmd == "synth-video":
