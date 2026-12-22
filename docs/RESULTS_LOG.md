@@ -266,3 +266,44 @@ when the tree was dirty, `uncommitted.patch`. Entries are drafted by Claude (Opu
   (496,789 → 494,424): the additional points are on cables (don't-care) or on centrelines shared by two chains.
 - **Open:** limit the line model to narrow lines (so a 3–4 px object keeps its two edges); count cable recall in
   the setting choice; merge the two chains that land on one centreline.
+
+## 2026-12-22: M2a rerun after the short-chain fix (supersedes all earlier arm E numbers)
+
+- **Bug found:** for a chain shorter than the support window (5 points) the support test read past the chain's end
+  (`np.convolve(..., mode="same")` returns the longer length), a kept run reached into the next chain, and the
+  polyline joined two unrelated chains with a straight segment (744 px in one scene). Present since `a8276ba`, in
+  every measurement. Fixed in `55f4d61`, with a test. All arm E numbers above are understated (precision).
+- **Line model changed** in the same commit: line or step is decided along the chain (8 points each side), not once
+  per chain. On 20 scenes, the points on true edges lost against the step-only model went from 270 to 74 of 26,718;
+  the lost ones were on chains running from a cable onto an object's edge. Limiting lines by fitted width was tried
+  and dropped: width and blur are not separable on a thin profile, and narrow objects were not the cause (28 points).
+- On udap2: `uv run image-enhance-vectors score-refine --set data/synth-dev --out runs/2026-12-22-m2a-fixed
+  --sigmas 0.5,1,1.4,2 --lows 20,28,40,57,80 --measurements model,ridge,peak --workers 12`, with one BLAS thread per
+  worker; commit `55f4d61`, clean tree; 200 scenes, 34 min. Run folder copied to `runs/` here.
+- F at each arm's best setting, 95 % intervals over scenes; A and C from `runs/2026-12-21-m1-canny-thin`:
+
+  | input | d | A | C 1/2 | C 1/4 | E 1, model | E 1, ridge | E 1/2, model | **E 1/2, ridge** | E 1/4, model | **E 1/4, ridge** |
+  |---|---|---|---|---|---|---|---|---|---|---|
+  | eeye | 1 | 0.832 | 0.753 | 0.602 | 0.913 | 0.942 (0.935–0.948) | 0.916 | **0.945** (0.940–0.949) | 0.904 | **0.922** (0.916–0.927) |
+  | eeye | 2 | 0.965 | 0.920 | 0.739 | 0.966 | 0.966 (0.962–0.970) | 0.962 | **0.962** (0.958–0.965) | 0.939 | **0.938** (0.934–0.943) |
+  | degraded | 1 | 0.860 | 0.753 | 0.571 | 0.890 | 0.918 (0.910–0.925) | 0.906 | **0.934** (0.928–0.939) | 0.896 | **0.910** (0.904–0.916) |
+  | degraded | 2 | 0.955 | 0.912 | 0.706 | 0.938 | 0.937 (0.931–0.943) | 0.949 | **0.948** (0.943–0.953) | 0.928 | **0.927** (0.921–0.933) |
+
+- **Not final: most best settings are on a grid edge again** (sigma 0.5, the smallest here; low 80, the largest; low
+  20 on the degraded input; sigma 2 at full resolution). The fix moved the optimum towards less smoothing and
+  higher thresholds. The surface is flat near the top (eeye, 1/2, ridge, d = 2: 0.962 at sigma 0.5 / low 80, 0.961
+  at sigma 1 / low 57), so the numbers should move little, but the grid has to include sigma 0 and low up to 160.
+- **Against full-resolution Canny (A), eeye input:** E at 1/2 is +0.11 at d = 1 and level at d = 2 (0.962 against
+  0.965); E at 1/4 is +0.09 at d = 1 and −0.03 at d = 2. Before the fix E at 1/2 was read as 0.02 below A at d = 2.
+- **Line model against step only:** +0.01–0.03 F at d = 1 (precision: thin cables' two sides, 1–2 px off the
+  centreline, are outside the cable's don't-care zone at d = 1 and count as false; the centreline does not), no
+  difference at d = 2 (within 0.001 everywhere).
+- **Cable recall, eeye, 1/2, d = 2, at the best-F setting:** ridge 0.53 / 0.70 / 0.81 / 0.88 / 0.96 / 0.96 for
+  0.5 / 1 / 1.5 / 2 / 3 / 4 px; model 0.27 / 0.43 / 0.46 / 0.56 / 0.85 / 0.95; peak 0.49 / 0.64 / 0.75 / 0.81 / 0.87 /
+  0.88; unrefined C at 1/2: 0.68 at 1 px, 0.86 at 2 px. At 1/4, ridge: 0.13 / 0.42 / 0.44 / 0.54 / 0.71 / 0.78.
+- **Cable recall still depends on the setting far more than F does:** eeye, 1/2, ridge, d = 2: sigma 1 / low 40 has
+  F 0.950 with cables 0.84 (1 px) and 0.94 (2 px); the best-F setting has 0.962 with 0.70 and 0.88. The selection
+  rule does not see cables.
+- **Model fit against the peak baseline:** +0.02–0.05 F everywhere (eeye, 1/2: 0.916 against 0.877 at d = 1, 0.962
+  against 0.915 at d = 2); localization 0.26–0.27 against 0.29–0.31 px RMS.
+- E on full-resolution Canny equals E at 1/2 within the intervals, as before.
