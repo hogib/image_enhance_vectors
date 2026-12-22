@@ -325,3 +325,36 @@ when the tree was dirty, `uncommitted.patch`. Entries are drafted by Claude (Opu
   0.937 / 0.952. Equal within the intervals; cost remains the only argument for downscaling.
 - Cable recall, degraded, 1/2, ridge, d = 2, at the best-F setting: 0.49 / 0.72 / 0.74 / 0.80 / 0.88 / 0.96 for
   0.5 / 1 / 1.5 / 2 / 3 / 4 px. The eeye figures are those of the previous entry.
+
+## 2026-12-22: M2a, time per stage
+
+- On udap2 (Xeon w3-2435, idle, one process, one thread): `uv run image-enhance-vectors time-stages --set
+  data/synth-dev --settings runs/2026-12-22-m2a-fixed-grid2/best.csv --out runs/2026-12-22-m2a-timing --input eeye
+  --measurement ridge --d 2 --limit 20`; commit `89d4985`, clean tree; 20 scenes of 1280 x 720, 3 repeats, the
+  smallest time per stage kept. Run folder copied to `runs/` here. eeye correction and scoring not timed.
+- Median ms per frame over the scenes (Python and NumPy; a C port has other constants):
+
+  | stage | full res | 1/2 | 1/4 |
+  |---|---|---|---|
+  | setting (sigma / low) | 2 / 28 | 0.5 / 80 | 0.5 / 80 |
+  | control points | 2442 | 2206 | 1895 |
+  | grey, downscale, smooth, Canny | 2.6 | 0.8 | 0.7 |
+  | trace chains | 43.0 | 12.4 | 4.3 |
+  | control points | 1.4 | 1.6 | 1.8 |
+  | linear luma | 7.4 | 7.6 | 7.6 |
+  | calibrate thresholds | 53.6 | 60.2 | 80.3 |
+  | measure (3 passes, step and line) | 50.2 | 50.8 | 52.9 |
+  | solve | 11.4 | 10.8 | 10.2 |
+  | rasterize and the rest | 0.8 | 0.8 | 0.9 |
+  | **total** | **172.6** | **145.9** | **156.9** |
+
+- **Downscaling saves almost nothing with Canny.** It shortens detection (2.6 to 0.8 ms) and chain tracing (43 to
+  12 to 4 ms, a Python loop over edge pixels); everything after that depends on the number of control points and
+  the band width, not on the detector's resolution, and is 120–150 ms at every scale. 1/4 is slower than 1/2:
+  the wider band (s + 1 px) makes calibration dearer.
+- **The refinement is the cost, not the detector:** calibration and measurement are 100–130 ms of 145–170. Neither
+  is real time as written (6–7 frames per second).
+- Calibration (3000 random profiles, two band widths, two models) does not depend on the picture's edges and need
+  not run on every frame of a video; measurement is about 7 µs per point, pass and model.
+- With Canny as the detector there is now no argument left for downscaling: accuracy equal, cost equal. The argument
+  returns only with a detector whose cost goes with the pixel count (the CNN, M3).
