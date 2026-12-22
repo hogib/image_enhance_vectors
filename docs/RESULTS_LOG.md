@@ -307,3 +307,21 @@ when the tree was dirty, `uncommitted.patch`. Entries are drafted by Claude (Opu
 - **Model fit against the peak baseline:** +0.02–0.05 F everywhere (eeye, 1/2: 0.916 against 0.877 at d = 1, 0.962
   against 0.915 at d = 2); localization 0.26–0.27 against 0.29–0.31 px RMS.
 - E on full-resolution Canny equals E at 1/2 within the intervals, as before.
+
+## 2026-12-22: M2a after the fix, wider grid
+
+- On udap2: `uv run image-enhance-vectors score-refine --set data/synth-dev --out runs/2026-12-22-m2a-fixed-grid2
+  --sigmas 0,0.5,1,1.4,2 --lows 14,20,28,40,57,80,113,160 --measurements model,ridge,peak --workers 12`, with one BLAS
+  thread per worker; commit `65cd759`, clean tree; 200 scenes, 70 min. Run folder copied to `runs/` here.
+- **At 1/2 and 1/4 the best settings are now inside the grid** (one exception: degraded, 1/2, model, d = 1, at low
+  14). eeye input: every number of the previous entry stands unchanged, at the same settings (sigma 0.5 / low 80,
+  or sigma 1 / low 57). Degraded input, ridge: 1/2 0.937 (0.931–0.942) at d = 1 and 0.952 (0.947–0.957) at d = 2, at
+  sigma 0 / low 28 (was 0.934 / 0.948); 1/4 0.914 (0.908–0.920) and 0.930 (0.924–0.935) (was 0.910 / 0.927).
+- **E on full-resolution Canny is still on an edge:** eeye at sigma 2 (0.942 at d = 1 inside the grid at sigma 1.4;
+  0.966 at d = 2 on the edge), degraded at low 14 (0.931 / 0.951, was 0.918 / 0.937). Full resolution wants more
+  smoothing and a lower threshold than tried. Those numbers are lower bounds; the 1/2 and 1/4 ones are final for
+  this data and code.
+- Full resolution against 1/2, ridge: eeye 0.942 / 0.966 against 0.945 / 0.962; degraded 0.931 / 0.951 against
+  0.937 / 0.952. Equal within the intervals; cost remains the only argument for downscaling.
+- Cable recall, degraded, 1/2, ridge, d = 2, at the best-F setting: 0.49 / 0.72 / 0.74 / 0.80 / 0.88 / 0.96 for
+  0.5 / 1 / 1.5 / 2 / 3 / 4 px. The eeye figures are those of the previous entry.
