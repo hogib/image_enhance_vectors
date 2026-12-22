@@ -216,3 +216,18 @@ def test_ridge_measurement_leaves_step_edges_as_they_were(s):
         assert not b.line.any() and a.kept.sum() > 20
         np.testing.assert_array_equal(a.kept, b.kept)
         np.testing.assert_allclose(a.xy, b.xy, atol=1e-9)
+
+
+def test_short_chain_does_not_run_into_the_next_one():
+    # Two chains on two edges far apart, the first with fewer points than the support window: no polyline may join
+    # them (the support test once read past the end of a short chain).
+    a, _, _ = half_plane(60.3)
+    img = render(a) + render(Polygon(np.array([[-50, 119.6], [300, 119.6], [300, 300], [-50, 300]])), lo=0, hi=60)
+    short = np.column_stack([np.full(4, 59.0), np.arange(40.0, 47.0, 2.0)]) / 2
+    long = np.column_stack([np.arange(100.0, 200.0, 2.0), np.full(50, 121.0)]) / 2
+    ch = vectorize.control_points([short, long], 2, smooth=0)
+    assert ch.offsets[1] < 5
+    r = refine.refine(img, ch, refine.Params(radius=3.0))
+    assert r.kept.all()
+    for pl in r.polylines:
+        assert np.linalg.norm(np.diff(pl, axis=0), axis=1).max() < 4

@@ -14,10 +14,11 @@ neighbouring profiles averaged), and the edge's offset along the normal is measu
 - "ridge": the step model and a line model side by side. A thin line (a cable, a rope) is not a step: its profile
   is a bump a + b exp(-(t - m)^2 / 2 w^2), the line's width blurred, and a step fitted to a bump leaves most of it
   in the residual, so the step is not significant and the chain is dropped. The bump is fitted the same way (a and b
-  linear; m and a few widths w on a grid) and has its own calibrated threshold. Each chain is then one or the other:
-  the model whose significant points add up to more, each statistic counted in units of its own threshold. A line's
-  chain lands on the centreline; the two chains a coarse detector puts on either side of a thin line land on the
-  same centreline.
+  linear; m and a few widths w on a grid) and has its own calibrated threshold. Along a chain, each stretch is then
+  one or the other: the model whose significant points add up to more over a few neighbouring points, each
+  statistic counted in units of its own threshold (a coarse chain can run from a cable onto an object's edge). A
+  line's points land on the centreline; the two chains a coarse detector puts on either side of a thin line land
+  on the same centreline.
 
 Then one penalised least-squares problem for all chains: offsets d minimise
     sum w_i (d_i - m_i)^2 + eps sum d_i^2 + lam sum rho_j (d_{j-1} - 2 d_j + d_{j+1})^2
@@ -56,6 +57,7 @@ class Params:
     t_floor: float = 4.0         # internal: the floor, kept while t_min carries the calibrated value
     t_line: float = 4.0          # internal: the calibrated threshold of the line model
     line_widths: tuple[float, ...] = (0.8, 1.2, 1.7)  # sigma of the line model's bump, px (line width and blur)
+    line_window: int = 8         # line or step is decided from this many points each side along the chain
     line_margin: float = 2.5     # the line model's profile reaches this far beyond the trial positions, px: a bump
                                  # needs background on both sides (the step model has 1 px)
     null_samples: int = 3000     # random profiles for the calibration
@@ -78,7 +80,7 @@ class Refined:
     significant: np.ndarray      # (N,) bool
     tstat: np.ndarray            # (N,) signed; sign is the step's polarity along the normal (a line's: bright or dark)
     kept: np.ndarray             # (N,) bool: in an output polyline
-    line: np.ndarray             # (N,) bool: the point's chain was fitted as a line, not a step
+    line: np.ndarray             # (N,) bool: the point was fitted as part of a line, not a step
 
 
 def linear_luma(bgr: np.ndarray) -> np.ndarray:
@@ -274,19 +276,26 @@ def _calibrated(luma: np.ndarray, p: Params, measurement: str, noise: float) -> 
 
 def _measure(luma: np.ndarray, xy: np.ndarray, normal: np.ndarray, offsets: np.ndarray, p: Params,
              measurement: str, noise: float) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
-    """Offsets, weights, t, significance and the line flag at the given positions; one model and one polarity per
-    chain."""
+    """Offsets, weights, t, significance and the line flag at the given positions; one polarity per chain, or per
+    stretch of it under one model."""
     m, var, t, _ = _statistic(luma, xy, normal, p, "model" if measurement == "ridge" else measurement, noise)
     line = np.zeros(len(xy), bool)
     if measurement == "ridge":
         ml, varl, tl, _ = _statistic(luma, xy, normal, p, "line", noise)
         zs = np.where(np.isfinite(var), np.abs(t) / p.t_min, 0.0)
         zl = np.where(np.isfinite(varl), np.abs(tl) / p.t_line, 0.0)
-        for a, b in zip(offsets[:-1], offsets[1:]):  # a chain is a line if its points say so, in threshold units
-            line[a:b] = zl[a:b].sum() > zs[a:b].sum()
+        box = np.ones(2 * p.line_window + 1)
+        for a, b in zip(offsets[:-1], offsets[1:]):
+            # Line or step is decided along the chain, from the points around each one, each statistic in units of
+            # its own threshold: a coarse chain can run from a cable onto an object's edge without a junction.
+            k = p.line_window  # full convolution, cut to the chain: "same" returns the longer of the two lengths
+            line[a:b] = np.convolve(zl[a:b], box)[k:k + b - a] > np.convolve(zs[a:b], box)[k:k + b - a]
         m, var, t = np.where(line, ml, m), np.where(line, varl, var), np.where(line, tl, t)
     sig = np.isfinite(var)
-    for a, b in zip(offsets[:-1], offsets[1:]):  # the majority's polarity, weighted by |t|; the rest are not this edge
+    # One polarity per piece (a chain, or a stretch of it under one model): the majority's, weighted by |t|; the
+    # rest are not this edge.
+    cuts = np.union1d(offsets, np.flatnonzero(np.diff(line.astype(np.int8))) + 1)
+    for a, b in zip(cuts[:-1], cuts[1:]):
         s = np.sign(t[a:b][sig[a:b]].sum())
         sig[a:b] &= np.sign(t[a:b]) == s
     m = np.where(sig, m, 0.0)
@@ -323,7 +332,10 @@ def refine(luma: np.ndarray, chains: Chains, p: Params = Params(), measurement: 
         s = sig[a:b]
         if not s.any():
             continue
-        near = np.convolve(s.astype(float), np.ones(2 * p.support_gap + 1), mode="same") > 0
+        # full convolution, cut to the chain: "same" returns the longer of the two lengths, and on a chain shorter
+        # than the box the run would reach into the next chain
+        g = p.support_gap
+        near = np.convolve(s.astype(float), np.ones(2 * g + 1))[g:g + b - a] > 0
         edges = np.flatnonzero(np.diff(np.concatenate([[0], near.astype(int), [0]])))
         for i0, i1 in zip(edges[0::2], edges[1::2]):
             # a run needs length and most of its points measured: scattered chance hits are not an edge
