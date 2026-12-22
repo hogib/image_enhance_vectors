@@ -229,3 +229,40 @@ when the tree was dirty, `uncommitted.patch`. Entries are drafted by Claude (Opu
 - **Degraded input is 0.02–0.04 below eeye input at every scale and tolerance**: the correction helps the detector.
 - **Unchanged problems:** cable recall under the model fit (1/2, d = 2: 1 px 0.34, 2 px 0.48; C at 1/2: 0.68, 0.86;
   peak: 0.60, 0.72); localization 0.25–0.27 px RMS (peak 0.28–0.31).
+
+## 2026-12-21: M2a with the line model (measurement "ridge")
+
+- On udap2 (`~/Projeler/oguz/image_enhance_vectors`, the working tree copied by rsync, data/synth-dev copied):
+  `uv run image-enhance-vectors score-refine --set data/synth-dev --out runs/2026-12-21-m2a-ridge
+  --sigmas 0.5,1,1.4,2 --lows 20,28,40,57,80 --measurements model,ridge --workers 12`, commit `be7e21f`, clean tree;
+  200 scenes, 1 h 12 min (BLAS threads not capped: load about 50 on 16 cores; cap them next time). The run folder
+  is copied to `runs/` here.
+- The `model` rows equal those of `runs/2026-12-21-m2a-refine-grid2` to three decimals (another machine, same
+  numbers). The `low` grid-edge flags on the degraded input come from this run's shorter grid (20 is its smallest
+  threshold; the wider grid had the best at 20, with 14 below it).
+- At each arm's best setting, eeye input; cable recall at d = 2:
+
+  | s | measurement | F, d = 1 | F, d = 2 | cable 0.5 px | 1 px | 1.5 px | 2 px | 3 px | 4 px |
+  |---|---|---|---|---|---|---|---|---|---|
+  | 1 | model | 0.904 | 0.944 | 0.19 | 0.30 | 0.37 | 0.45 | 0.79 | 0.88 |
+  | 1 | ridge | 0.914 | 0.939 | 0.41 | 0.58 | 0.65 | 0.70 | 0.91 | 0.90 |
+  | 1/2 | model | 0.907 | 0.948 | 0.21 | 0.34 | 0.38 | 0.48 | 0.81 | 0.91 |
+  | 1/2 | ridge | 0.916 | 0.943 | 0.45 | 0.64 | 0.69 | 0.77 | 0.92 | 0.92 |
+  | 1/4 | model | 0.894 | 0.922 | 0.07 | 0.15 | 0.19 | 0.19 | 0.55 | 0.79 |
+  | 1/4 | ridge | 0.899 | 0.920 | 0.07 | 0.27 | 0.34 | 0.35 | 0.63 | 0.80 |
+
+  (model at 1/2, d = 1 is at sigma 2 / low 40, where its cable recall is far lower; the cable columns are from the
+  d = 2 setting, sigma 1 / low 57, the same setting as ridge.)
+- **Cables come back at 1/2 and at full resolution**: about double for widths up to 2 px (1 px: 0.34 → 0.64; 2 px:
+  0.48 → 0.77), close to what unrefined Canny at 1/2 finds (C: 0.68 and 0.86). The refinement no longer deletes
+  what the detector found; what is still missing was not detected.
+- **At 1/4 cable recall stays low** (1 px 0.27, 2 px 0.35): to be checked against C at 1/4, but this looks like the
+  detector, not the refinement.
+- **F at d = 1 rises by 0.005–0.010** (precision: at 1/2, sigma 1 / low 57, 0.872 → 0.901), **F at d = 2 falls by
+  0.002–0.005** (recall 0.950 → 0.942 at the same setting, the same 0.008 at every threshold). The intervals overlap
+  in both directions; no paired test yet. The recall loss is probably narrow objects: two true edges a few pixels
+  apart fitted as one centreline (constructed 3–4 px bands come out as lines). Not confirmed.
+- Share of control points kept rises from 0.88 to 0.98 at that setting while the scored output pixels do not
+  (496,789 → 494,424): the additional points are on cables (don't-care) or on centrelines shared by two chains.
+- **Open:** limit the line model to narrow lines (so a 3–4 px object keeps its two edges); count cable recall in
+  the setting choice; merge the two chains that land on one centreline.
