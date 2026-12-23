@@ -6,6 +6,7 @@
   image-enhance-vectors score-video ...   arms at fixed settings on synthetic video (score_video.py)
   image-enhance-vectors score-refine ...  arm E on a synthetic set: vectorize and refine (score_refine.py)
   image-enhance-vectors time-stages ...   wall time of each stage of arm E, one setting per scale (timing.py)
+  image-enhance-vectors time-track ...    wall time of each stage of the tracked arm over clips (timing.py)
 
 Every command writes into OUT.tmp, with provenance.json and a run.log to tail -f, and renames it to OUT with a DONE
 file at the end. It exits nonzero if it produced nothing.
@@ -288,6 +289,82 @@ def _cpu_model() -> str | None:
     return None
 
 
+def cmd_time_track(args: argparse.Namespace, argv: list[str]) -> int:
+    try:
+        names = score_video.list_clips(args.set)
+    except FileNotFoundError as e:
+        print(e, file=sys.stderr)
+        return 2
+    names = names[: args.clips] if args.clips else names
+    if args.input not in score.INPUTS or args.measurement not in ("model", "peak", "ridge"):
+        print("unknown input or measurement", file=sys.stderr)
+        return 2
+    with open(args.settings, newline="") as f:
+        setting = {int(r["scale"]): (float(r["sigma"]), float(r["low"])) for r in csv.DictReader(f)
+                   if r["input"] == args.input and r["refine_on"] == "raw" and r["measurement"] == args.measurement
+                   and float(r["d"]) == args.d}
+    missing = [s for s in args.scales if s not in setting]
+    if missing or not names or min(args.track) < 1:
+        print(f"{args.settings} has no setting for scale(s) {missing} ({args.input}, {args.measurement}, "
+              f"d = {args.d:g}), or no clips, or a keyframe interval below 1", file=sys.stderr)
+        return 2
+    try:
+        tmp = runinfo.start(args.out)
+    except FileExistsError as e:
+        print(e, file=sys.stderr)
+        return 2
+    params = {"set": str(args.set), "clips": names, "frames": args.frames, "input": args.input,
+              "measurement": args.measurement, "d": args.d, "keyframes": list(args.track),
+              "settings": {str(s): {"sigma": setting[s][0], "low": setting[s][1]} for s in args.scales},
+              "motion": "fitted", "opencv_threads": 1, "cpu": _cpu_model(), "cpus": os.cpu_count(),
+              "load_average_at_start": list(os.getloadavg()),
+              "thread_env": {k: os.environ.get(k) for k in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS",
+                                                              "MKL_NUM_THREADS")},
+              "track_params": {**track.TrackParams().__dict__, "keyframe": list(args.track)},
+              "refine_params": {**refine.Params().__dict__, "radius": "scale + 1"}}
+    inputs = [{"path": str(args.settings), "sha256": sha256_file(args.settings)},
+              {"path": str(args.set / "provenance.json"), "sha256": sha256_file(args.set / "provenance.json")}]
+    inputs += [{"path": str(args.set / n / "truth.npz"), "sha256": sha256_file(args.set / n / "truth.npz")}
+               for n in names]
+    if args.input == "eeye":
+        inputs.append({"path": str(correct.DEFAULT_EE_VIS), "sha256": sha256_file(correct.DEFAULT_EE_VIS)})
+    prov = runinfo.provenance(argv, params, inputs)
+    runinfo.write_provenance(tmp, prov)
+    log = runinfo.Log(tmp / "run.log")
+    jobs = [(n, s, k) for n in names for s in args.scales for k in args.track]
+    log(f"time-track: {len(names)} clips from {args.set}, {args.frames or 'all'} frames each, scales "
+        f"{list(args.scales)}, detector every {list(args.track)} frames, one thread, into {tmp}")
+    rows: list[dict] = []
+    t0 = time.monotonic()
+    loaded: tuple = (None, None, None)
+    for i, (n, s, k) in enumerate(jobs, 1):
+        if loaded[0] != n:
+            raw = synth_video.read_frames(args.set / n)
+            raw = raw[: args.frames] if args.frames else raw
+            fps = synth_video.VideoTruth.load(args.set / n / "truth.npz").fps
+            loaded = (n, raw, correct.enhance(raw, still=False, fps=fps) if args.input == "eeye" else raw)
+        sigma, low = setting[s]
+        for r in timing.time_clip(loaded[1], loaded[2], s, sigma, low, args.measurement, k):
+            rows += [{"clip": n, "frame": r["frame"], "scale": s, "keyframe": k, "sigma": sigma, "low": low,
+                      "detector": int(r["detector"]), "reset": int(r["reset"]), "points": r["points"],
+                      "stage": stage, "ms": 1e3 * sec} for stage, sec in r["seconds"].items()]
+        elapsed = time.monotonic() - t0
+        log(f"job {i}/{len(jobs)}: clip {n}, scale {s}, detector every {k}; elapsed {runinfo.fmt_s(elapsed)}, "
+            f"ETA {runinfo.fmt_s(elapsed / i * (len(jobs) - i))}")
+    summary = timing.summarize_track(rows)
+    if not summary:
+        log("time-track: nothing produced")
+        return 1
+    score.write_csv(tmp / "per_frame.csv", rows)
+    score.write_csv(tmp / "timing.csv", summary)
+    (tmp / "timing.md").write_text(timing.markdown_track(summary))
+    log("per stage:\n" + timing.markdown_track(summary))
+    prov["parameters"]["load_average_at_end"] = list(os.getloadavg())
+    prov["n_rows"] = len(rows)
+    runinfo.finish(tmp, args.out, prov, log)
+    return 0
+
+
 def cmd_time_stages(args: argparse.Namespace, argv: list[str]) -> int:
     try:
         names = score.list_scenes(args.set)
@@ -519,8 +596,22 @@ def main(argv: list[str] | None = None) -> int:
     ts.add_argument("--repeats", type=int, default=3)
     ts.add_argument("--limit", type=int, default=0, help="time only the first N scenes (0: all)")
 
+    tt = sub.add_parser("time-track", help="wall time of each stage of the tracked arm over clips, one thread")
+    tt.add_argument("--set", type=Path, required=True, help="a finished synthetic video set (from synth-video)")
+    tt.add_argument("--settings", type=Path, required=True, help="best.csv of a score-refine run")
+    tt.add_argument("--out", type=Path, required=True, help="output folder (new or empty)")
+    tt.add_argument("--input", default="eeye", help="what the detector reads: degraded or eeye")
+    tt.add_argument("--measurement", default="ridge")
+    tt.add_argument("--d", type=float, default=2.0, help="the tolerance whose best setting is taken")
+    tt.add_argument("--scales", type=_ints, default=(2,))
+    tt.add_argument("--track", type=_ints, default=(5, 10), help="detector every this many frames")
+    tt.add_argument("--clips", type=int, default=2, help="time only the first N clips (0: all)")
+    tt.add_argument("--frames", type=int, default=60, help="the first N frames of each clip (0: all)")
+
     args = ap.parse_args(argv)
     full_argv = ["image-enhance-vectors", *argv]
+    if args.cmd == "time-track":
+        return cmd_time_track(args, full_argv)
     if args.cmd == "synth":
         return cmd_synth(args, full_argv)
     if args.cmd == "time-stages":
