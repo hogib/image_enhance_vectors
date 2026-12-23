@@ -433,3 +433,35 @@ when the tree was dirty, `uncommitted.patch`. Entries are drafted by Claude (Opu
   (most are older than 5 frames and were measured in the current frame). A second, small source: a few pixels
   beside marine snow, where a vector born on a particle is carried by the scene's motion while the particle
   drifts. So the loss is mostly the scorer counting texture edges as false, and it grows with recall.
+
+## 2026-12-23: M2b step 2 scored again, object interiors set aside
+
+- Scorer change (commit `5b58642`): in `score-video`, an unmatched output pixel inside an object and farther than d
+  from required truth is surface texture; it is not counted as false and is reported as `inside` (pixels per
+  frame). `--count-interiors` gives the old counting. The stills' scorer is unchanged.
+- On udap2: `uv run image-enhance-vectors score-video --set data/synth-video-dev --settings
+  runs/2026-12-21-m1-canny-thin/best.csv runs/2026-12-22-m2a-fixed-grid2/best.csv --out
+  runs/2026-12-23-m2b-tracked-interiors --workers 12 --inputs eeye --scales 1,2 --track 5,10 --track-motion
+  fit,true`; commit `5b58642`, clean tree; 20 clips of 300 frames, 58 min. Run folder copied to `runs/` here.
+  Recall, blink and flicker equal `runs/2026-12-23-m2b-tracked` (the rule only moves unmatched output).
+- eeye input, d = 2 (P; R; F; worst clip's F; blink; flicker; inside px per frame), and F at d = 1:
+
+  | arm | d = 2 | F, d = 1 |
+  |---|---|---|
+  | A, Canny full res | 0.988; 0.987; 0.988; 0.962; 0.006; 0.047; 16 | 0.911 |
+  | C, Canny 1/2 | 0.949; 0.941; 0.945; 0.812; 0.029; 0.179; 16 | 0.833 |
+  | E, full res | 0.983; 0.970; 0.977; 0.922; 0.019; 0.084; 12 | 0.966 |
+  | E, 1/2 | 0.984; 0.955; 0.969; 0.918; 0.031; 0.097; 6 | 0.960 |
+  | T, full res, K = 5, fit | 0.973; 0.973; 0.973; 0.903; 0.008; 0.021; 46 | 0.965 |
+  | T, 1/2, K = 5, fit | 0.978; 0.974; 0.976; 0.904; 0.007; 0.015; 24 | 0.969 |
+  | T, 1/2, K = 10, fit | 0.979; 0.968; 0.973; 0.890; 0.007; 0.014; 19 | 0.967 |
+
+- **Tracked vectors at 1/2 now lead per-frame vectors by 0.007–0.009 F** (0.976 against 0.969 at d = 2, 0.969
+  against 0.960 at d = 1), with flicker a sixth and blink a quarter. Fitted and true motion still score the same
+  at 1/2.
+- **Texture was most of the precision gap, not all:** at 1/2 the tracked arm's P is 0.978 against 0.984 (it was
+  0.968 against 0.982). The tracker shows four times the texture pixels of the per-frame arm (24 against 6 per
+  frame). What the remaining 0.006 is has not been looked into (marine snow left behind is one known part).
+- At full resolution the tracked arm is still 0.004 F below the per-frame one at d = 2 (P 0.973 against 0.983).
+- Full-resolution Canny stays best at d = 2 (0.988) and worst at d = 1 among the full-resolution arms (0.911).
+- Times are of commit `5b58642`, before the detector-frame cuts of `cd4ccb5`.
