@@ -465,3 +465,48 @@ when the tree was dirty, `uncommitted.patch`. Entries are drafted by Claude (Opu
 - At full resolution the tracked arm is still 0.004 F below the per-frame one at d = 2 (P 0.973 against 0.983).
 - Full-resolution Canny stays best at d = 2 (0.988) and worst at d = 1 among the full-resolution arms (0.911).
 - Times are of commit `5b58642`, before the detector-frame cuts of `cd4ccb5`.
+
+## 2026-12-23: M2b, time per stage of the tracked arm, and the detector frame's cost cut
+
+- New command `time-track` (commit `3945dd6`): the tracked arm frame by frame, one thread, exclusive time per stage,
+  apart for frames between detector runs and frames with one.
+- **Before** (laptop under load, 2 clips of 60 frames, 1/2, K = 5; scratch output, not kept): a frame between
+  detector runs 61 ms, a frame with a detector run 286 ms. The detector frame calibrated twice (61 ms each: the
+  tracker's and the detector's refinement's own), and refined every detected chain in three passes before dropping
+  what was tracked already (measure 59, solve 15, trace and control points 23 ms).
+- **Four cuts:** (1) the detector's refinement takes the tracker's calibration; (2) a detected chain that is tracked
+  from end to end is left after the first pass (both commit `cd4ccb5`); (3) the calibration runs every 30 frames,
+  on the frame after a detector frame; (4) detected edge pixels within the band radius + 0.5 px of a tracked point
+  are removed before tracing (`TrackParams.calibrate`, `mask_margin`). With (4) a new edge that runs within about
+  3.5 px of a tracked one over its whole length is not born.
+- **Accuracy unchanged** (laptop, c2000000 and c2000001, eeye, 1/2, old counting of interiors, d = 2; P / R / F;
+  blink; flicker): K = 5 before 0.978 / 0.991 / 0.985; 0.002; 0.011, after all four 0.979 / 0.990 / 0.984; 0.002;
+  0.011. K = 10: 0.980 / 0.989 / 0.984 before, 0.980 / 0.989 / 0.984 after. Cable recall at 1 px 0.84 and 0.64 both
+  times.
+- **After, on udap2 (idle):** `uv run image-enhance-vectors time-track --set data/synth-video-dev --settings
+  runs/2026-12-22-m2a-fixed-grid2/best.csv --out runs/2026-12-23-m2b-track-timing --clips 6 --frames 150 --track
+  5,10`; tree at `b52c464` plus cuts (3) and (4) uncommitted (`uncommitted.patch` in the run folder; they are the
+  next commit); eeye input, 1/2, 894 frames, about 1800 control points. Mean ms per frame, K = 5:
+
+  | stage | between detector runs | with a detector run |
+  |---|---|---|
+  | linear luma | 7.9 | 7.9 |
+  | motion: measure | 14.5 | 14.3 |
+  | motion: fit and rest | 1.8 | 1.8 |
+  | grow chain ends | 4.5 | 4.2 |
+  | measure | 13.9 | 13.6 |
+  | solve | 3.7 | 3.6 |
+  | calibrate (one frame in 30) | 2.1 | 0 |
+  | detector: Canny, mask, merge | 0 | 3.6 |
+  | detector: trace chains, control points | 0 | 10.5 |
+  | detector: measure, solve | 0 | 7.3 |
+  | the rest | 2.6 | 3.9 |
+  | **total** | **50.9** | **70.7** |
+  | worst frame | 139 | 105 |
+
+  Over all frames: 54.7 ms at K = 5, 50.8 ms at K = 10 (18–20 frames per second, one thread, Python).
+- **The detector frame is no longer the problem** (1.4 times a tracked frame; it was 4.7 times). The worst frame is
+  now the calibration's (once a second, about 140 ms).
+- **K hardly matters for cost any more** (54.7 against 50.8 ms), so it can be chosen for accuracy.
+- What a tracked frame costs now: the two measurements (28 ms: the motion's on a third of the points costs as much
+  as the points' own on all of them), linear luma (8), growing chain ends (4.5, a Python loop), solve (3.7).
