@@ -194,8 +194,10 @@ def measure_peak(profiles: np.ndarray, ts: np.ndarray, p: Params, noise: float) 
             np.where(inner, np.abs(z), 0.0).max(axis=1))
 
 
-def solve_offsets(measured: np.ndarray, weight: np.ndarray, offsets: np.ndarray, p: Params) -> np.ndarray:
-    """The penalised least-squares offsets for all chains at once."""
+def solve_offsets(measured: np.ndarray, weight: np.ndarray, offsets: np.ndarray, p: Params,
+                  prior: np.ndarray | None = None) -> np.ndarray:
+    """The penalised least-squares offsets for all chains at once. `prior`: per point, the weight of staying where
+    it is (offset 0), in the units of `weight`: on video, what the previous frames know of the point's position."""
     n = len(measured)
     if n == 0:
         return measured
@@ -211,13 +213,14 @@ def solve_offsets(measured: np.ndarray, weight: np.ndarray, offsets: np.ndarray,
         cols += [i - 1, i, i + 1]
         vals += [np.ones(k - 2), -2 * np.ones(k - 2), np.ones(k - 2)]
         r += k - 2
-    w = sparse.diags(weight + p.eps)
+    diag = weight + p.eps if prior is None else weight + p.eps + prior
+    w = sparse.diags(diag)
     rhs = weight * measured
     if r == 0:
-        return rhs / (weight + p.eps)
+        return rhs / diag
     d2 = sparse.csr_matrix((np.concatenate(vals), (np.concatenate(rows), np.concatenate(cols))), shape=(r, n))
     rho = np.ones(r)
-    d = rhs / (weight + p.eps)
+    d = rhs / diag
     for _ in range(max(1, p.irls + 1)):
         a_mat = (w + p.lam * (d2.T @ sparse.diags(rho) @ d2)).tocsc()
         d = spsolve(a_mat, rhs)

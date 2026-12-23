@@ -23,7 +23,7 @@ from pathlib import Path
 
 import cv2
 
-from . import correct, refine, runinfo, score, score_refine, score_video, synth, synth_video, timing
+from . import correct, refine, runinfo, score, score_refine, score_video, synth, synth_video, timing, track
 from .frames import sha256_file
 
 
@@ -215,6 +215,11 @@ def cmd_score_video(args: argparse.Namespace, argv: list[str]) -> int:
     try:
         names = score_video.list_clips(args.set)
         settings = score_video.load_settings(args.settings, args.measurements)
+        settings = [s for s in settings if s["scale"] in args.scales and s["input"] in args.inputs
+                    and s["arm"] in args.arms]
+        settings = score_video.with_tracked(settings, args.track, args.track_motion)
+        if not settings or any(m not in ("fit", "true") for m in args.track_motion):
+            raise ValueError("no settings left after --scales, --inputs and --arms, or an unknown --track-motion")
     except (FileNotFoundError, ValueError) as e:
         print(e, file=sys.stderr)
         return 2
@@ -227,6 +232,8 @@ def cmd_score_video(args: argparse.Namespace, argv: list[str]) -> int:
         return 2
     params = {"set": str(args.set), "clips": names, "settings_from": [str(p) for p in args.settings],
               "settings": settings, "arm_e": "per frame, no memory; refined on raw linear luma, radius scale + 1",
+              "arm_t": "arm E's settings, vectors carried between frames (track.Tracker)",
+              "track_params": {**track.TrackParams().__dict__, "keyframe": list(args.track)},
               "refine_params": {**refine.Params().__dict__, "radius": "scale + 1"},
               "min_contrast": args.min_contrast, "border_px": args.border, "workers": args.workers,
               "flicker_tolerance_px": score_video.FLICKER_TOL, "eeye": "video mode (ee_vis without --still)"}
@@ -464,6 +471,13 @@ def main(argv: list[str] | None = None) -> int:
     sv.add_argument("--set", type=Path, required=True, help="a finished synthetic video set (from synth-video)")
     sv.add_argument("--settings", type=Path, required=True, nargs="+",
                     help="best.csv of a score run (arms A and C) and/or of a score-refine run (arm E, per frame)")
+    sv.add_argument("--track", type=_ints, default=(), help="keyframe intervals: adds arm T (tracked) to every arm E")
+    sv.add_argument("--track-motion", type=lambda t: tuple(t.split(",")), default=("fit",),
+                    help="arm T's motion between frames: fit (from the vectors) and/or true (the generator's)")
+    sv.add_argument("--scales", type=_ints, default=(1, 2, 4), help="run only the settings at these scales")
+    sv.add_argument("--inputs", type=lambda t: tuple(t.split(",")), default=score.INPUTS)
+    sv.add_argument("--arms", type=lambda t: tuple(t.split(",")), default=("A", "C", "E"),
+                    help="run only these arms of the settings files (arm T follows arm E)")
     sv.add_argument("--measurements", type=lambda t: tuple(t.split(",")), default=("ridge",),
                     help="which of arm E's measurements to run (model, ridge, peak)")
     sv.add_argument("--out", type=Path, required=True, help="output folder (new or empty)")

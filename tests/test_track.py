@@ -83,3 +83,64 @@ def test_motion_between_frames_of_a_clip_matches_the_camera(seed):
         assert fit.ok and fit.inliers > 100
         # a few hundred points on a small frame: within a quarter of a pixel anywhere in the picture
         assert np.abs(track.apply(fit.motion, corners) - track.apply(true, corners)).max() < 0.25
+
+
+def test_solve_prior_holds_a_point_in_place():
+    offsets = np.array([0, 5])
+    m, w = np.full(5, 1.0), np.ones(5)
+    p = refine.Params()
+    free = refine.solve_offsets(m, w, offsets, p)
+    held = refine.solve_offsets(m, w, offsets, p, prior=np.full(5, 3.0))
+    np.testing.assert_allclose(free, 1.0, atol=0.03)
+    np.testing.assert_allclose(held, 0.25, atol=0.01)   # 1 of measurement against 3 of history
+
+
+def test_tracker_follows_a_clip_without_the_detector():
+    from scipy.spatial import cKDTree
+    w, h = 480, 270
+    clip = synth_video.generate_clip(2_000_001, 12, 30.0, w, h)   # the camera speeds up to 14 px a frame
+    frames = [cv2.imdecode(np.frombuffer(j, np.uint8), cv2.IMREAD_COLOR) for j in clip.jpegs]
+    cam = clip.truth.camera()
+    corners = np.array([[0.0, 0.0], [w, 0.0], [0.0, h], [w, h]])
+    tp = track.TrackParams(keyframe=100)   # the detector runs on frame 0 only
+    fitted, oracle = track.Tracker(2, 0.5, 40, "ridge", tp), track.Tracker(2, 0.5, 40, "ridge", tp)
+    for t, f in enumerate(frames):
+        luma, gray = refine.linear_luma(f), cv2.cvtColor(f, cv2.COLOR_BGR2GRAY)
+        true = cam.motion(t - 1, t) if t else None
+        pts = np.concatenate(fitted.step(luma, gray))
+        ref = np.concatenate(oracle.step(luma, gray, true))
+        assert fitted.stats["keyframe"] == (t == 0) and not fitted.stats["reset"]
+        if t:
+            # the fitted motion is the camera's, to within what the points' own errors and a corner with few
+            # edges allow; each point's update takes up the rest
+            assert np.abs(track.apply(fitted.motion, corners) - track.apply(true, corners)).max() < 1.0
+        # as many points followed as with the true motion (the rest have left the picture), and on the truth's edges
+        assert abs(len(pts) - len(ref)) <= 0.05 * len(ref)
+        truth, _, _ = clip.truth.frame(t)
+        known = np.concatenate([truth.step_xy, truth.line_xy]).astype(float)
+        assert np.mean(cKDTree(known).query(pts, k=1)[0] < 1.5) > 0.9
+
+
+def test_tracker_drops_what_is_no_longer_there():
+    # a bright square that vanishes: its outline is followed while it is there and gone a few frames after
+    rng = np.random.default_rng(0)
+    def frame(with_square):
+        img = np.full((120, 160), 60.0)
+        if with_square:
+            img[40:80, 50:110] = 150.0
+        img = cv2.GaussianBlur(img, (0, 0), 1.0) + rng.normal(0, 1.5, img.shape)
+        return np.clip(img, 0, 255).astype(np.float32), np.clip(img, 0, 255).astype(np.uint8)
+    tp = track.TrackParams(keyframe=100, max_miss=3)
+    tr = track.Tracker(2, 0.5, 40, "model", tp)
+    counts = []
+    for t in range(10):
+        luma, gray = frame(t < 4)
+        if t == 4:
+            # keep the detector from running when the state empties: this test is about deaths only
+            tr.tp = track.TrackParams(keyframe=10**6, max_miss=3)
+        if t >= 4 and not len(tr.xy):
+            counts.append(0)
+            continue
+        counts.append(sum(len(pl) for pl in tr.step(luma, gray)))
+    assert min(counts[:4]) > 60
+    assert counts[-1] == 0

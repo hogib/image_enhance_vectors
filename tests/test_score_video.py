@@ -120,3 +120,24 @@ def test_score_video_with_arm_e_per_frame(tiny_video_set, tmp_path):
     # vectors refined on the same frames find about what Canny finds
     assert float(summary["E"]["f"]) > 0.5 * float(summary["A"]["f"]) > 0
     assert "| degraded | E | 2 | ridge |" in (out / "summary.md").read_text()
+
+
+def test_score_video_with_tracked_arm(tiny_video_set, tmp_path):
+    vectors = tmp_path / "vectors.csv"
+    with open(vectors, "w", newline="") as f:
+        w = csv.writer(f)
+        w.writerow(["input", "refine_on", "scale", "measurement", "sigma", "low", "d"])
+        w.writerow(["degraded", "raw", 2, "ridge", 0.5, 40, 2.0])
+        w.writerow(["degraded", "raw", 4, "ridge", 0.5, 40, 2.0])   # left out by --scales
+    out = tmp_path / "run"
+    assert cli.main(["score-video", "--set", str(tiny_video_set), "--settings", str(vectors), "--out", str(out),
+                     "--workers", "2", "--scales", "2", "--track", "1,3", "--track-motion", "fit,true"]) == 0
+    with open(out / "summary.csv") as f:
+        summary = list(csv.DictReader(f))
+    assert sorted((r["arm"], r["keyframe"], r["motion"]) for r in summary) == [
+        ("E", "0", ""), ("T", "1", "fit"), ("T", "1", "true"), ("T", "3", "fit"), ("T", "3", "true")]
+    e = next(r for r in summary if r["arm"] == "E")
+    for r in summary:
+        assert float(r["ms"]) > 0
+        # carried vectors find about what per-frame vectors find
+        assert float(r["f"]) > 0.8 * float(e["f"]) > 0
