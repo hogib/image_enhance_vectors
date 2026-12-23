@@ -144,3 +144,56 @@ def test_tracker_drops_what_is_no_longer_there():
         counts.append(sum(len(pl) for pl in tr.step(luma, gray)))
     assert min(counts[:4]) > 60
     assert counts[-1] == 0
+
+
+def blurred_squares(t, second=False, w=200, h=140):
+    rng = np.random.default_rng(t)
+    img = np.full((h, w), 50.0)
+    img[30:100, 40 + 2 * t:120 + 2 * t] = 160.0
+    if second:
+        img[20:60, 140 + 2 * t:180 + 2 * t] = 120.0
+    img = np.clip(cv2.GaussianBlur(img, (0, 0), 1.0) + rng.normal(0, 1.5, img.shape), 0, 255)
+    return img.astype(np.float32), img.astype(np.uint8)
+
+
+def test_tracker_calibrates_rarely_and_not_on_a_detector_frame():
+    tr = track.Tracker(2, 0.5, 40, "ridge", track.TrackParams(keyframe=3, calibrate=5))
+    calibrated, detector = [], []
+    for t in range(14):
+        tr.step(*blurred_squares(t))
+        calibrated.append(tr.stats["calibrated"])
+        detector.append(tr.stats["keyframe"])
+        assert not tr.stats["reset"]
+    assert [t for t, d in enumerate(detector) if d] == [0, 3, 6, 9, 12]
+    # the first frame has to; after that, the first frame after a detector frame that is 5 or more frames later
+    assert [t for t, c in enumerate(calibrated) if c] == [0, 7, 13]
+    # with the detector on every frame there is no other frame to put it on
+    tr = track.Tracker(2, 0.5, 40, "ridge", track.TrackParams(keyframe=1, calibrate=5))
+    calibrated = []
+    for t in range(7):
+        tr.step(*blurred_squares(t))
+        calibrated.append(tr.stats["calibrated"])
+    assert [t for t, c in enumerate(calibrated) if c] == [0, 5]
+
+
+def test_detector_frame_refines_only_what_is_not_tracked(monkeypatch):
+    seen = []
+    real = refine.refine
+    def spy(luma, chains, *args, **kwargs):
+        seen.append(len(chains.xy))
+        return real(luma, chains, *args, **kwargs)
+    monkeypatch.setattr(refine, "refine", spy)
+    counts = {}
+    for margin in (0.5, -1.0):
+        seen.clear()
+        tr = track.Tracker(2, 0.5, 40, "ridge", track.TrackParams(keyframe=4, mask_margin=margin))
+        shown = []
+        for t in range(9):
+            shown.append(sum(len(pl) for pl in tr.step(*blurred_squares(t, second=t >= 3))))
+        counts[margin] = (list(seen), shown)
+    (masked, shown), (unmasked, shown_all) = counts[0.5], counts[-1.0]
+    # frame 0: everything is new. Frame 4: the second square is new and the first is tracked; frame 8: nothing is
+    assert len(masked) == len(unmasked) == 3 and masked[0] == unmasked[0] > 100
+    assert 40 < masked[1] < 0.6 * unmasked[1] and masked[2] < 0.15 * unmasked[2]
+    # and the outcome is the same picture: both squares are followed either way
+    assert shown[3] < 0.75 * shown[5] and abs(shown[-1] - shown_all[-1]) <= 0.05 * shown_all[-1]

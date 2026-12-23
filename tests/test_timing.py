@@ -53,11 +53,14 @@ def test_time_stages_command(tmp_path):
 
 
 def moving_square(n=8, w=200, h=140):
+    """A square that moves; from frame 3 on a second one is there (new edges for the detector on frame 4)."""
     rng = np.random.default_rng(1)
     frames = []
     for t in range(n):
         img = np.full((h, w, 3), 50.0)
         img[30 + t:100 + t, 40 + 2 * t:120 + 2 * t] = 160.0
+        if t >= 3:
+            img[20 + t:60 + t, 140 + 2 * t:180 + 2 * t] = 120.0
         img = cv2.GaussianBlur(img, (0, 0), 1.0) + rng.normal(0, 2, img.shape)   # a camera's blur
         frames.append(np.clip(img, 0, 255).astype(np.uint8))
     return frames
@@ -87,9 +90,10 @@ def test_tracked_frames_are_timed_by_stage_and_the_modules_are_left_as_they_were
     # a frame between detector runs measures for the motion and for the points, and never runs the detector
     assert between["motion: measure"] > 0 and between["measure"] > 0 and between["solve"] > 0
     assert between["detect: trace chains"] == 0 and between["detect: measure"] == 0 and between["calibrate"] == 0
-    # a frame with a detector run does both
-    assert detector["detect: trace chains"] > 0 and detector["detect: measure"] > 0 and detector["calibrate"] > 0
-    assert detector["motion: measure"] > 0 and detector["measure"] > 0
+    # a frame with a detector run does both; the calibration is the first frame's
+    assert detector["detect: trace chains"] > 0 and detector["detect: measure"] > 0
+    assert detector["motion: measure"] > 0 and detector["measure"] > 0 and detector["calibrate"] == 0
+    assert rows[0]["seconds"]["calibrate"] > 0
     assert all(owner.__dict__[name] is fn for owner, name, fn in before)
     assert track.Tracker._track is before[2][2] and vectorize.trace_chains is before[-2][2]
 
@@ -108,6 +112,8 @@ def test_summarize_track_adds_up():
     assert summary["total"]["all_ms"] == 4.0 and summary["grow"]["all_ms"] == 0.0
     assert m["between_points"] == 102.0
     assert "| **total** | 1.00 | 10.00 | 4.00 |" in timing.markdown_track(list(summary.values()))
+    w = summary["worst frame"]
+    assert (w["between_ms"], w["detector_ms"], w["all_ms"]) == (1.0, 10.0, 10.0)
 
 
 def test_time_track_command(tmp_path):
@@ -126,7 +132,7 @@ def test_time_track_command(tmp_path):
     assert (out / "DONE").exists()
     with open(out / "timing.csv", newline="") as f:
         rows = list(csv.DictReader(f))
-    assert {r["stage"] for r in rows} == {*timing.TRACK_STAGES, "total"}
+    assert {r["stage"] for r in rows} == {*timing.TRACK_STAGES, "total", "worst frame"}
     total = next(r for r in rows if r["stage"] == "total")
     assert total["all_frames"] == "5" and int(total["between_frames"]) + int(total["detector_frames"]) == 5
     assert float(total["all_ms"]) > 0

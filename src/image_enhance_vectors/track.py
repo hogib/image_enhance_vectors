@@ -163,6 +163,11 @@ class TrackParams:
                               # parameters and thousands of points, and its fit is most of a tracked frame's cost
     same: float = 0.75        # px: two detected chains this close are one edge found twice (a thin line's two
                               # sides both land on its centreline); the shorter one's points there are not added
+    calibrate: int = 30       # frames between calibrations of the thresholds: they follow the picture's noise and
+                              # texture, not its edges, and one costs as much as a tracked frame. It runs on the
+                              # frame after a detector frame, so the two costs do not fall on one frame.
+    mask_margin: float = 0.5  # px: detected edge pixels within the band radius + this of a tracked point are that
+                              # point's edge and are not traced or refined again (negative: all are)
 
 
 def _normals(xy: np.ndarray, offsets: np.ndarray) -> np.ndarray:
@@ -194,6 +199,7 @@ class Tracker:
         self.t = 0
         self.motion: Motion = IDENTITY
         self.cal: tuple[refine.Params, refine.Params, float] | None = None   # band, narrow band, noise
+        self.cal_t = 0                                                         # the frame it is from
         self.stats: dict = {}
         self._clear()
 
@@ -220,6 +226,7 @@ class Tracker:
         base = replace(self.p, t_floor=self.p.t_min)
         self.cal = (refine._calibrated(luma, base, self.measurement, noise),
                     refine._calibrated(luma, replace(base, radius=base.radius2), self.measurement, noise), noise)
+        self.cal_t = self.t
 
     def _grow(self, w: int, h: int) -> None:
         """Tries tp.grow points beyond each chain end, along its tangent; they start hidden, on probation."""
@@ -309,7 +316,15 @@ class Tracker:
         small = downscale(gray, self.s)
         if self.sigma > 0:
             small = cv2.GaussianBlur(small, (0, 0), self.sigma)
-        chains = vectorize.control_points(vectorize.trace_chains(cv2.Canny(small, self.low, 2 * self.low) > 0), self.s)
+        edges = cv2.Canny(small, self.low, 2 * self.low) > 0
+        if len(self.xy) and self.tp.mask_margin >= 0:
+            # A coarse edge pixel lies within the band radius of its edge, and so of the tracked points on it.
+            free = np.ones(edges.shape, np.uint8)
+            ij = np.floor(self.xy / self.s).astype(np.int64)
+            ok = (ij[:, 0] >= 0) & (ij[:, 0] < edges.shape[1]) & (ij[:, 1] >= 0) & (ij[:, 1] < edges.shape[0])
+            free[ij[ok, 1], ij[ok, 0]] = 0
+            edges &= cv2.distanceTransform(free, cv2.DIST_L2, 3) > (self.p.radius + self.tp.mask_margin) / self.s
+        chains = vectorize.control_points(vectorize.trace_chains(edges), self.s)
         # The frame's calibration is the tracker's own (the same picture, the same bands), and a detected chain that
         # is tracked already from end to end is left after the first pass: together most of a detector frame's cost.
         tree = cKDTree(self.xy) if len(self.xy) else None
@@ -346,16 +361,15 @@ class Tracker:
         `true_motion`: the motion from the previous frame, to use in place of the fitted one (the oracle arm)."""
         tp = self.tp
         key = self.t % tp.keyframe == 0 or not len(self.xy) or self.cal is None
-        self.stats = {"keyframe": False, "reset": False, "born": 0}
-        if key:
+        self.stats = {"keyframe": False, "reset": False, "born": 0, "calibrated": False}
+        if self.cal is None or (self.t - self.cal_t >= tp.calibrate and self.t % tp.keyframe == 1 % tp.keyframe):
             self._calibrate(luma)
+            self.stats["calibrated"] = True
         if len(self.xy) and self.t > 0:
             if not self._track(luma, true_motion):
                 self._clear()
                 self.motion = IDENTITY
                 self.stats["reset"] = True
-                if not key:
-                    self._calibrate(luma)
                 key = True
         if key:
             self.stats["keyframe"] = True

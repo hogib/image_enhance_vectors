@@ -245,10 +245,12 @@ TRACK_KINDS = ("between", "detector", "all")
 def summarize_track(rows: list[dict]) -> list[dict]:
     """Per (scale, keyframe, stage): mean ms per frame over the frames between detector runs, over the frames with
     a detector run, and over all frames (what the arm costs per frame); each clip's first frame is left out (it
-    has nothing to track). Rows: {clip, frame, scale, keyframe, detector, stage, ms, ...}; plus the stage "total"."""
+    has nothing to track). Rows: {clip, frame, scale, keyframe, detector, stage, ms, ...}; plus the stages "total"
+    and "worst frame" (the largest total of one frame: what a viewer sees as a hitch)."""
     acc: dict[tuple, dict[str, float]] = defaultdict(lambda: defaultdict(float))
     frames: dict[tuple, set] = defaultdict(set)
     points: dict[tuple, list] = defaultdict(list)
+    per_frame: dict[tuple, dict] = defaultdict(lambda: defaultdict(float))
     meta = {}
     for r in rows:
         if r["frame"] == 0:
@@ -258,17 +260,21 @@ def summarize_track(rows: list[dict]) -> list[dict]:
             key = (r["scale"], r["keyframe"], kind)
             acc[key][r["stage"]] += r["ms"]
             acc[key]["total"] += r["ms"]
+            per_frame[key][(r["clip"], r["frame"])] += r["ms"]
             if (r["clip"], r["frame"]) not in frames[key]:
                 frames[key].add((r["clip"], r["frame"]))
                 points[key].append(r["points"])
     out = []
     for (scale, keyframe), (sigma, low) in sorted(meta.items()):
-        for stage in (*TRACK_STAGES, "total"):
+        for stage in (*TRACK_STAGES, "total", "worst frame"):
             row = {"scale": scale, "keyframe": keyframe, "sigma": sigma, "low": low, "stage": stage}
             for kind in TRACK_KINDS:
                 n = len(frames[(scale, keyframe, kind)])
                 row[f"{kind}_frames"] = n
-                row[f"{kind}_ms"] = acc[(scale, keyframe, kind)][stage] / n if n else float("nan")
+                if stage == "worst frame":
+                    row[f"{kind}_ms"] = max(per_frame[(scale, keyframe, kind)].values()) if n else float("nan")
+                else:
+                    row[f"{kind}_ms"] = acc[(scale, keyframe, kind)][stage] / n if n else float("nan")
                 row[f"{kind}_points"] = float(np.mean(points[(scale, keyframe, kind)])) if n else float("nan")
             out.append(row)
     return out
@@ -286,7 +292,7 @@ def markdown_track(summary: list[dict]) -> str:
                   "| frames | " + " | ".join(str(first[f"{k}_frames"]) for k in TRACK_KINDS) + " |",
                   "| control points (mean) | " + " | ".join(f"{first[f'{k}_points']:.0f}" for k in TRACK_KINDS) + " |"]
         for r in part:
-            name = f"**{r['stage']}**" if r["stage"] == "total" else r["stage"]
+            name = f"**{r['stage']}**" if r["stage"] in ("total", "worst frame") else r["stage"]
             lines.append(f"| {name} | " + " | ".join(f"{r[f'{k}_ms']:.2f}" for k in TRACK_KINDS) + " |")
         lines.append("")
     return "\n".join(lines)
