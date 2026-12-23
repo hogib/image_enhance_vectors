@@ -197,3 +197,51 @@ def test_detector_frame_refines_only_what_is_not_tracked(monkeypatch):
     assert 40 < masked[1] < 0.6 * unmasked[1] and masked[2] < 0.15 * unmasked[2]
     # and the outcome is the same picture: both squares are followed either way
     assert shown[3] < 0.75 * shown[5] and abs(shown[-1] - shown_all[-1]) <= 0.05 * shown_all[-1]
+
+
+def test_calibration_is_spread_over_frames_and_ends_where_a_whole_one_would():
+    luma, gray = blurred_squares(0)
+    tr = track.Tracker(2, 0.5, 40, "ridge", track.TrackParams(keyframe=10, calibrate=3))
+    parts = []
+    for t in range(9):
+        tr.step(luma, gray)          # the same frame every time: nothing moves, the calibration cannot change
+        parts.append(len(tr._cal_parts))
+    # frame 0 calibrates whole; the next starts on frame 11 at the earliest (after a detector frame)... with the
+    # detector every 10 frames, frame 1 is the frame after one, but only 1 frame after the calibration: not due
+    assert parts == [0] * 9
+    tr = track.Tracker(2, 0.5, 40, "ridge", track.TrackParams(keyframe=4, calibrate=3))
+    whole, parts, started = None, [], []
+    for t in range(11):
+        tr.step(luma, gray)
+        whole = tr.cal if t == 0 else whole
+        parts.append(len(tr._cal_parts))
+        started.append(tr.stats["calibrated"])
+    # due from frame 3, started on frame 5 (the frame after the detector's), five parts on frames 5 to 9
+    assert [t for t, c in enumerate(started) if c] == [0, 5]
+    assert parts[4:11] == [0, 4, 3, 2, 1, 0, 0]
+    assert tr.cal == whole and not tr._cal_parts
+
+
+def test_motion_is_fitted_once_when_one_round_settles_it(monkeypatch):
+    calls = []
+    real = track.fit_similarity
+    def spy(*args, **kwargs):
+        calls.append(1)
+        return real(*args, **kwargs)
+    monkeypatch.setattr(track, "fit_similarity", spy)
+    rounds = {}
+    for tol in (1.0, 0.02):
+        tr = track.Tracker(2, 0.5, 40, "ridge", track.TrackParams(keyframe=100, motion_tol=tol))
+        per_frame = []
+        for t in range(6):
+            calls.clear()
+            pts = np.concatenate(tr.step(*blurred_squares(t)))
+            per_frame.append(len(calls))
+            assert not tr.stats["reset"]
+        rounds[tol] = per_frame
+        # the square moves 2 px a frame to the right; its left side is followed either way
+        left = pts[(np.abs(pts[:, 0] - (40 + 2 * 5)) < 3) & (pts[:, 1] > 40) & (pts[:, 1] < 90)]
+        assert len(left) > 15 and np.abs(left[:, 0] - 50.0).max() < 0.5
+    # frame 1 starts from no motion and is 2 px off: fitted again; from then on the prediction is right
+    assert rounds[1.0][0] == 0 and rounds[1.0][1] == 2 and rounds[1.0][2:] == [1, 1, 1, 1]
+    assert all(a >= b for a, b in zip(rounds[0.02], rounds[1.0])) and sum(rounds[0.02]) > sum(rounds[1.0])

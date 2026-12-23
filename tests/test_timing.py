@@ -3,7 +3,7 @@ import csv
 import cv2
 import numpy as np
 
-from image_enhance_vectors import cli, refine, timing, track, vectorize
+from image_enhance_vectors import cli, refine, timing
 
 
 def step_image(w=160, h=96):
@@ -95,7 +95,6 @@ def test_tracked_frames_are_timed_by_stage_and_the_modules_are_left_as_they_were
     assert detector["motion: measure"] > 0 and detector["measure"] > 0 and detector["calibrate"] == 0
     assert rows[0]["seconds"]["calibrate"] > 0
     assert all(owner.__dict__[name] is fn for owner, name, fn in before)
-    assert track.Tracker._track is before[2][2] and vectorize.trace_chains is before[-2][2]
 
 
 def test_summarize_track_adds_up():

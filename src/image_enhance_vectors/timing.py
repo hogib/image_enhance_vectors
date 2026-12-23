@@ -187,6 +187,7 @@ def _calibration_stage(ctx: str) -> str:
 # (owner, attribute, stage or a function of the context)
 _TRACK_PATCHES = (
     (track.Tracker, "_calibrate", "calibrate"),
+    (track.Tracker, "_calibrate_part", "calibrate"),
     (track.Tracker, "_grow", "grow"),
     (track.Tracker, "_track", "track, rest"),
     (track.Tracker, "_respace", "respace"),

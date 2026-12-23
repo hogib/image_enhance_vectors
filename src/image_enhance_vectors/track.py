@@ -164,8 +164,12 @@ class TrackParams:
     same: float = 0.75        # px: two detected chains this close are one edge found twice (a thin line's two
                               # sides both land on its centreline); the shorter one's points there are not added
     calibrate: int = 30       # frames between calibrations of the thresholds: they follow the picture's noise and
-                              # texture, not its edges, and one costs as much as a tracked frame. It runs on the
-                              # frame after a detector frame, so the two costs do not fall on one frame.
+                              # texture, not its edges, and one costs as much as a tracked frame. It starts on the
+                              # frame after a detector frame and takes one part per frame (the noise level, then
+                              # each threshold), so no frame carries all of it.
+    motion_tol: float = 1.0   # px: the motion is fitted again on a frame only while a round still moves a corner
+                              # of the picture by more than this. One round is exact to a few hundredths of a
+                              # pixel when the prediction is within the band; each point's own update takes the rest.
     mask_margin: float = 0.5  # px: detected edge pixels within the band radius + this of a tracked point are that
                               # point's edge and are not traced or refined again (negative: all are)
 
@@ -200,6 +204,7 @@ class Tracker:
         self.motion: Motion = IDENTITY
         self.cal: tuple[refine.Params, refine.Params, float] | None = None   # band, narrow band, noise
         self.cal_t = 0                                                         # the frame it is from
+        self._cal_parts: list[tuple[int, str]] = []                            # of a calibration under way
         self.stats: dict = {}
         self._clear()
 
@@ -227,6 +232,26 @@ class Tracker:
         self.cal = (refine._calibrated(luma, base, self.measurement, noise),
                     refine._calibrated(luma, replace(base, radius=base.radius2), self.measurement, noise), noise)
         self.cal_t = self.t
+        self._cal_parts = []
+
+    def _calibrate_start(self) -> None:
+        kinds = ("model", "line") if self.measurement == "ridge" else (self.measurement,)
+        self._cal_parts = [(-1, "noise")] + [(band, kind) for band in (0, 1) for kind in kinds]
+        self.cal_t = self.t
+
+    def _calibrate_part(self, luma: np.ndarray) -> None:
+        """One part of a calibration under way, on this frame: the noise level, or one threshold of one band."""
+        band, kind = self._cal_parts.pop(0)
+        pc, pn, noise = self.cal
+        if kind == "noise":
+            self.cal = (pc, pn, refine.estimate_noise(luma))
+            return
+        base = replace(self.p, t_floor=self.p.t_min)
+        if band == 1:
+            base = replace(base, radius=base.radius2)
+        t = refine.null_threshold(luma, replace(base, t_min=base.t_floor, t_line=base.t_floor), kind, noise)
+        new = replace((pc, pn)[band], **{"t_line" if kind == "line" else "t_min": t})
+        self.cal = (new, pn, noise) if band == 0 else (pc, new, noise)
 
     def _grow(self, w: int, h: int) -> None:
         """Tries tp.grow points beyond each chain end, along its tangent; they start hidden, on probation."""
@@ -269,7 +294,7 @@ class Tracker:
                 offs.append(offs[-1] + len(idx[-1]))
             idx = np.concatenate(idx)
             fit = estimate_motion(luma, self.xy[idx], self.normal[idx], np.array(offs), self.p, self.measurement,
-                                  self.motion, calibrated=(pc, noise))
+                                  self.motion, tol=tp.motion_tol, calibrated=(pc, noise))
             self.stats.update(fit_inliers=fit.inliers, fit_rms=fit.rms)
             if not fit.ok or fit.inliers < tp.min_share * len(idx):
                 return False
@@ -362,9 +387,15 @@ class Tracker:
         tp = self.tp
         key = self.t % tp.keyframe == 0 or not len(self.xy) or self.cal is None
         self.stats = {"keyframe": False, "reset": False, "born": 0, "calibrated": False}
-        if self.cal is None or (self.t - self.cal_t >= tp.calibrate and self.t % tp.keyframe == 1 % tp.keyframe):
+        if self.cal is None:
             self._calibrate(luma)
             self.stats["calibrated"] = True
+        elif (not self._cal_parts and self.t - self.cal_t >= tp.calibrate
+              and self.t % tp.keyframe == 1 % tp.keyframe):
+            self._calibrate_start()
+            self.stats["calibrated"] = True
+        if self._cal_parts:
+            self._calibrate_part(luma)
         if len(self.xy) and self.t > 0:
             if not self._track(luma, true_motion):
                 self._clear()
