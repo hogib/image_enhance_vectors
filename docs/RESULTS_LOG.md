@@ -358,3 +358,30 @@ when the tree was dirty, `uncommitted.patch`. Entries are drafted by Claude (Opu
   not run on every frame of a video; measurement is about 7 µs per point, pass and model.
 - With Canny as the detector there is now no argument left for downscaling: accuracy equal, cost equal. The argument
   returns only with a detector whose cost goes with the pixel count (the CNN, M3).
+
+## 2026-12-23: M2b step 1, vectors per frame on video (no memory)
+
+- On udap2: `uv run image-enhance-vectors score-video --set data/synth-video-dev --settings
+  runs/2026-12-21-m1-canny-thin/best.csv runs/2026-12-22-m2a-fixed-grid2/best.csv --out
+  runs/2026-12-22-m2b-per-frame --workers 12`; commit `efc00e7`, clean tree; 20 clips of 300 frames, 39 min. Run
+  folder copied to `runs/` here. Arm E: every frame detected, vectorized and refined from scratch (ridge), at the
+  stills' settings; A and C rows equal `runs/2026-12-21-m0b-video-baseline-thin`.
+- eeye input, over all frames (F; worst clip's F; blink; flicker):
+
+  | arm | d = 1 | d = 2 |
+  |---|---|---|
+  | A, Canny full res | 0.901; 0.608; 0.028; 0.059 | 0.985; 0.953; 0.006; 0.047 |
+  | C, Canny 1/2 | 0.812; 0.531; 0.117; 0.179 | 0.942; 0.810; 0.029; 0.179 |
+  | E, full res | 0.961; 0.909; 0.033; 0.086 | 0.974; 0.920; 0.019; 0.084 |
+  | E, 1/2 | 0.955; 0.906; 0.042; 0.097 | 0.968; 0.917; 0.031; 0.097 |
+  | E, 1/4 | 0.929; 0.859; 0.055; 0.127 | 0.944; 0.877; 0.047; 0.127 |
+
+- **Accuracy as on the stills:** E is +0.05–0.06 F over full-resolution Canny at d = 1 and 0.01–0.02 below it at
+  d = 2; its worst clip is far better at d = 1 (0.91 against 0.61).
+- **Per-frame vectors are less stable than full-resolution Canny:** flicker 0.084–0.097 against 0.047–0.059, blink
+  0.019–0.042 against 0.006–0.028. They are about twice as stable as unrefined Canny at 1/2 (flicker 0.18). Whole
+  chains appearing and vanishing between frames is the likely cause (not checked): a chain is kept or dropped as
+  one piece, a raster edge loses single pixels.
+- This is the number the tracker (step 2) has to beat: flicker below 0.05 and blink below 0.006–0.03 at no loss of F.
+- Degraded input: the same picture (E 1/2: F 0.948 / 0.962, blink 0.050 / 0.038, flicker 0.106; A: 0.882 / 0.972,
+  0.048 / 0.024, 0.054 / 0.050).
