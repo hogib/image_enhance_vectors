@@ -214,7 +214,7 @@ def cmd_synth_video(args: argparse.Namespace, argv: list[str]) -> int:
 def cmd_score_video(args: argparse.Namespace, argv: list[str]) -> int:
     try:
         names = score_video.list_clips(args.set)
-        settings = score_video.load_settings(args.settings)
+        settings = score_video.load_settings(args.settings, args.measurements)
     except (FileNotFoundError, ValueError) as e:
         print(e, file=sys.stderr)
         return 2
@@ -225,11 +225,13 @@ def cmd_score_video(args: argparse.Namespace, argv: list[str]) -> int:
     except FileExistsError as e:
         print(e, file=sys.stderr)
         return 2
-    params = {"set": str(args.set), "clips": names, "settings_from": str(args.settings), "settings": settings,
+    params = {"set": str(args.set), "clips": names, "settings_from": [str(p) for p in args.settings],
+              "settings": settings, "arm_e": "per frame, no memory; refined on raw linear luma, radius scale + 1",
+              "refine_params": {**refine.Params().__dict__, "radius": "scale + 1"},
               "min_contrast": args.min_contrast, "border_px": args.border, "workers": args.workers,
               "flicker_tolerance_px": score_video.FLICKER_TOL, "eeye": "video mode (ee_vis without --still)"}
-    inputs = [{"path": str(args.settings), "sha256": sha256_file(args.settings)},
-              {"path": str(args.set / "provenance.json"), "sha256": sha256_file(args.set / "provenance.json")}]
+    inputs = [{"path": str(p), "sha256": sha256_file(p)} for p in args.settings]
+    inputs.append({"path": str(args.set / "provenance.json"), "sha256": sha256_file(args.set / "provenance.json")})
     for n in names:
         p = args.set / n / "truth.npz"
         inputs.append({"path": str(p), "sha256": sha256_file(p)})
@@ -238,7 +240,7 @@ def cmd_score_video(args: argparse.Namespace, argv: list[str]) -> int:
     prov = runinfo.provenance(argv, params, inputs)
     runinfo.write_provenance(tmp, prov)
     log = runinfo.Log(tmp / "run.log")
-    log(f"score-video: {len(names)} clips from {args.set}, {len(settings)} settings from {args.settings}, "
+    log(f"score-video: {len(names)} clips from {args.set}, {len(settings)} settings from {', '.join(map(str, args.settings))}, "
         f"{args.workers} workers, into {tmp}")
     job = functools.partial(score_video.score_clip, args.set, settings=settings, min_contrast=args.min_contrast,
                             border=args.border)
@@ -460,7 +462,10 @@ def main(argv: list[str] | None = None) -> int:
 
     sv = sub.add_parser("score-video", help="arms at fixed settings on a synthetic video set: accuracy, stability")
     sv.add_argument("--set", type=Path, required=True, help="a finished synthetic video set (from synth-video)")
-    sv.add_argument("--settings", type=Path, required=True, help="best.csv of a score run (one setting per arm)")
+    sv.add_argument("--settings", type=Path, required=True, nargs="+",
+                    help="best.csv of a score run (arms A and C) and/or of a score-refine run (arm E, per frame)")
+    sv.add_argument("--measurements", type=lambda t: tuple(t.split(",")), default=("ridge",),
+                    help="which of arm E's measurements to run (model, ridge, peak)")
     sv.add_argument("--out", type=Path, required=True, help="output folder (new or empty)")
     sv.add_argument("--min-contrast", type=float, default=8.0)
     sv.add_argument("--border", type=float, default=4.0)

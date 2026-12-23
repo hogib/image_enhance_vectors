@@ -93,3 +93,30 @@ def test_score_video_cli(tiny_video_set, tmp_path):
     assert len(summary) == 2
     for r in summary:
         assert 0 <= float(r["f"]) <= 1 and 0 <= float(r["blink"]) <= 1 and 0 <= float(r["flicker"]) <= 1
+
+
+def test_score_video_with_arm_e_per_frame(tiny_video_set, tmp_path):
+    canny = tmp_path / "canny.csv"
+    with open(canny, "w", newline="") as f:
+        w = csv.writer(f)
+        w.writerow(["input", "arm", "scale", "d", "sigma", "low"])
+        w.writerow(["degraded", "A", 1, 2.0, 1.0, 28])
+    vectors = tmp_path / "vectors.csv"
+    with open(vectors, "w", newline="") as f:
+        w = csv.writer(f)
+        w.writerow(["input", "refine_on", "scale", "measurement", "sigma", "low", "d"])
+        w.writerow(["degraded", "raw", 2, "ridge", 0.5, 40, 2.0])
+        w.writerow(["degraded", "raw", 2, "model", 0.5, 40, 2.0])   # run only when asked for
+        w.writerow(["degraded", "input", 2, "ridge", 0.5, 40, 2.0])  # the ablation is never run here
+    settings = score_video.load_settings([canny, vectors])
+    assert [(s["arm"], s["measurement"]) for s in settings] == [("A", ""), ("E", "ridge")]
+    assert len(score_video.load_settings([canny, vectors], ("ridge", "model"))) == 3
+    out = tmp_path / "run"
+    assert cli.main(["score-video", "--set", str(tiny_video_set), "--settings", str(canny), str(vectors),
+                     "--out", str(out), "--workers", "2"]) == 0
+    with open(out / "summary.csv") as f:
+        summary = {r["arm"]: r for r in csv.DictReader(f)}
+    assert set(summary) == {"A", "E"} and summary["E"]["measurement"] == "ridge"
+    # vectors refined on the same frames find about what Canny finds
+    assert float(summary["E"]["f"]) > 0.5 * float(summary["A"]["f"]) > 0
+    assert "| degraded | E | 2 | ridge |" in (out / "summary.md").read_text()

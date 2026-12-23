@@ -1,7 +1,10 @@
 """Arms on synthetic video (M0b): frames in order, eeye in video mode, accuracy and stability against exact truth.
 
-Settings are not swept here: each arm runs at the Canny setting chosen for it on the synthetic stills (an M1 run's
-best.csv), one row per (input, scale, d). Per frame and arm:
+Settings are not swept here: each arm runs at the Canny setting chosen for it on the synthetic stills (the best.csv
+of a score run for arms A and C, of a score-refine run for arm E), one row per (input, arm, scale, measurement, d).
+Arm E here is per frame, with no memory: every frame is detected, vectorized and refined from scratch against its
+own raw linear luma, as on the stills (M2b, step 1: the baseline for vectors carried between frames). Per frame
+and arm:
 
 - **Accuracy:** step-edge counts as in M1 (metrics.score_steps), with marine snow as don't-care discs.
 - **Blink:** each truth sample (stable id) that is valid in two consecutive frames is detected or not in each (an
@@ -26,12 +29,12 @@ import cv2
 import numpy as np
 from scipy.spatial import cKDTree
 
-from . import correct, metrics, synth
+from . import correct, metrics, refine, synth, vectorize
 from .score import downscale, upsample_thin
 from .synth_video import VideoTruth, read_frames
 
 FLICKER_TOL = 1.0
-GROUP_FIELDS = ("input", "arm", "scale", "d")
+GROUP_FIELDS = ("input", "arm", "scale", "measurement", "d")
 
 
 def list_clips(set_dir: Path) -> list[str]:
@@ -43,13 +46,27 @@ def list_clips(set_dir: Path) -> list[str]:
     return names
 
 
-def load_settings(best_csv: Path) -> list[dict]:
-    with open(best_csv) as f:
-        rows = list(csv.DictReader(f))
-    if not rows:
-        raise ValueError(f"no settings in {best_csv}")
-    return [{"input": r["input"], "arm": r["arm"], "scale": int(r["scale"]), "d": float(r["d"]),
-             "sigma": float(r["sigma"]), "low": float(r["low"])} for r in rows]
+def load_settings(best_csvs: Path | list[Path], measurements: tuple[str, ...] = ("ridge",)) -> list[dict]:
+    """One setting per arm from each file. A score run's best.csv gives arms A and C (measurement ""); a
+    score-refine run's gives arm E, for the listed measurements, refined on raw luma."""
+    out = []
+    for path in ([best_csvs] if isinstance(best_csvs, Path) else best_csvs):
+        with open(path) as f:
+            rows = list(csv.DictReader(f))
+        if not rows:
+            raise ValueError(f"no settings in {path}")
+        for r in rows:
+            if "arm" in r:
+                arm, meas = r["arm"], ""
+            elif r["refine_on"] == "raw" and r["measurement"] in measurements:
+                arm, meas = "E", r["measurement"]
+            else:
+                continue
+            out.append({"input": r["input"], "arm": arm, "scale": int(r["scale"]), "measurement": meas,
+                        "d": float(r["d"]), "sigma": float(r["sigma"]), "low": float(r["low"])})
+    if not out:
+        raise ValueError(f"no usable settings in {best_csvs}")
+    return out
 
 
 def _inside(xy: np.ndarray, w: int, h: int, border: float) -> np.ndarray:
@@ -103,7 +120,7 @@ def score_clip(set_dir: Path, name: str, settings: list[dict], min_contrast: flo
         frames["eeye"] = correct.enhance(frames["degraded"], still=False, fps=vt.fps)
     cam = vt.camera()
     w, h = vt.width, vt.height
-    detectors = sorted({(s["input"], s["scale"], s["sigma"], s["low"]) for s in settings})
+    detectors = sorted({(s["input"], s["arm"], s["scale"], s["sigma"], s["low"], s["measurement"]) for s in settings})
     widths = sorted(set(float(x) for x in np.unique(vt.line_width_w)) | set(synth.CABLE_WIDTHS))
     prev_edges: dict[tuple, np.ndarray] = {}
     prev_status: dict[int, tuple[np.ndarray, np.ndarray]] = {}
@@ -117,14 +134,26 @@ def score_clip(set_dir: Path, name: str, settings: list[dict], min_contrast: flo
         lok = (_inside(lxy, w, h, border) & (truth.line_contrast_water >= min_contrast)
                & ~_near_discs(lxy, snow[0], snow[1] + 1.0))
         edges = {}
+        canny: dict[tuple, np.ndarray] = {}
+        luma = None
         for key in detectors:
-            inp, s, sigma, low = key
-            g = downscale(cv2.cvtColor(frames[inp][t], cv2.COLOR_BGR2GRAY), s)
-            if sigma > 0:
-                g = cv2.GaussianBlur(g, (0, 0), sigma)
-            edges[key] = upsample_thin(cv2.Canny(g, low, 2 * low) > 0, s)
+            inp, arm, s, sigma, low, meas = key
+            if key[:1] + key[2:5] not in canny:
+                g = downscale(cv2.cvtColor(frames[inp][t], cv2.COLOR_BGR2GRAY), s)
+                if sigma > 0:
+                    g = cv2.GaussianBlur(g, (0, 0), sigma)
+                canny[key[:1] + key[2:5]] = cv2.Canny(g, low, 2 * low) > 0
+            low_res = canny[key[:1] + key[2:5]]
+            if arm == "E":
+                if luma is None:
+                    luma = refine.linear_luma(frames["degraded"][t])
+                chains = vectorize.control_points(vectorize.trace_chains(low_res), s)
+                r = refine.refine(luma, chains, refine.Params(radius=s + 1.0), meas)
+                edges[key] = refine.rasterize(r.polylines, w, h)
+            else:
+                edges[key] = upsample_thin(low_res, s)
         for k, st in enumerate(settings):
-            key = (st["input"], st["scale"], st["sigma"], st["low"])
+            key = (st["input"], st["arm"], st["scale"], st["sigma"], st["low"], st["measurement"])
             e = edges[key]
             c = metrics.score_steps(e, truth, d=st["d"], min_contrast=min_contrast, border=border,
                                     dont_care_xy=snow[0], dont_care_r=snow[1])
@@ -198,12 +227,12 @@ def aggregate(rows: list[dict]) -> list[dict]:
 def summary_markdown(agg: list[dict]) -> str:
     cable_cols = sorted({k for r in agg for k in r if k.startswith("cable_recall_")},
                         key=lambda k: float(k.rsplit("_", 1)[1]))
-    head = ["input", "arm", "s", "d", "sigma", "low", "P", "R", "F", "F per clip (min / med / max)", "blink",
+    head = ["input", "arm", "s", "measurement", "d", "sigma", "low", "P", "R", "F", "F per clip (min / med / max)", "blink",
             "flicker"] + [f"cable {k.rsplit('_', 1)[1]}px" for k in cable_cols]
     lines = ["| " + " | ".join(head) + " |", "|" + "---|" * len(head)]
     for r in agg:
-        cells = [r["input"], r["arm"], str(r["scale"]), f"{r['d']:g}", f"{r['sigma']:g}", f"{r['low']:g}",
-                 f"{r['precision']:.3f}", f"{r['recall']:.3f}", f"{r['f']:.3f}",
+        cells = [r["input"], r["arm"], str(r["scale"]), r["measurement"], f"{r['d']:g}", f"{r['sigma']:g}",
+                 f"{r['low']:g}", f"{r['precision']:.3f}", f"{r['recall']:.3f}", f"{r['f']:.3f}",
                  f"{r['f_clip_min']:.3f} / {r['f_clip_median']:.3f} / {r['f_clip_max']:.3f}",
                  f"{r['blink']:.3f}", f"{r['flicker']:.3f}"] + [f"{r[k]:.2f}" for k in cable_cols]
         lines.append("| " + " | ".join(cells) + " |")
