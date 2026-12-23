@@ -425,3 +425,11 @@ when the tree was dirty, `uncommitted.patch`. Entries are drafted by Claude (Opu
   and the tracker both run) and gains nothing. The motion fit alone is 36–50 ms per frame, a third of the tracked
   frame. All still far from real time (6–8 frames per second at K = 10).
 - The two development clips (c2000000, c2000005) were among the easiest: F 0.985 there, 0.971 over all twenty.
+- **Cause of the precision loss, looked into afterwards** (c2000003 frames 0–160 and c2000011 frames 0–100, 1/2,
+  K = 5, fitted motion; scratch script, not in the repo): nearly all of the tracked arm's false points lie more
+  than 8 px from any true edge, inside bright textured objects. They are the object's surface texture, which the
+  picture contains and the truth does not list. The per-frame arm finds the same blobs in fewer frames and
+  shorter pieces (c2000003, frame 150: 168 false pixels per frame, 606 tracked); the tracker keeps them once found
+  (most are older than 5 frames and were measured in the current frame). A second, small source: a few pixels
+  beside marine snow, where a vector born on a particle is carried by the scene's motion while the particle
+  drifts. So the loss is mostly the scorer counting texture edges as false, and it grows with recall.
