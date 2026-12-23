@@ -385,3 +385,43 @@ when the tree was dirty, `uncommitted.patch`. Entries are drafted by Claude (Opu
 - This is the number the tracker (step 2) has to beat: flicker below 0.05 and blink below 0.006–0.03 at no loss of F.
 - Degraded input: the same picture (E 1/2: F 0.948 / 0.962, blink 0.050 / 0.038, flicker 0.106; A: 0.882 / 0.972,
   0.048 / 0.024, 0.054 / 0.050).
+
+## 2026-12-23: M2b step 2, vectors carried between frames (arm T)
+
+- On udap2: `uv run image-enhance-vectors score-video --set data/synth-video-dev --settings
+  runs/2026-12-21-m1-canny-thin/best.csv runs/2026-12-22-m2a-fixed-grid2/best.csv --out
+  runs/2026-12-23-m2b-tracked --workers 12 --inputs eeye --scales 1,2 --track 1,5,10 --track-motion fit,true`;
+  commit `4f2e929`, clean tree; 20 clips of 300 frames, 2 h. Run folder copied to `runs/` here. eeye input only,
+  full resolution and 1/2. Arm T: arm E's setting, the detector only every K frames, in between the vectors are
+  moved by the picture's motion (fitted from the vectors, or the true camera motion as a ceiling) and remeasured.
+  A, C and E rows equal `runs/2026-12-22-m2b-per-frame`.
+- Over all frames (F at d = 1 / d = 2; blink at d = 2; flicker; ms per frame, 12 workers running side by side):
+
+  | arm | F | blink | flicker | ms |
+  |---|---|---|---|---|
+  | A, Canny full res | 0.901 / 0.985 | 0.006 | 0.047 | 3 |
+  | E, 1/2, per frame | 0.955 / 0.968 | 0.031 | 0.097 | 222 |
+  | T, 1/2, K = 1, fit | 0.958 / 0.969 | 0.006 | 0.018 | 472 |
+  | T, 1/2, K = 5, fit | 0.960 / 0.971 | 0.007 | 0.015 | 162 |
+  | T, 1/2, K = 5, true motion | 0.960 / 0.971 | 0.007 | 0.015 | 123 |
+  | T, 1/2, K = 10, fit | 0.959 / 0.970 | 0.007 | 0.014 | 118 |
+  | T, 1/2, K = 10, true motion | 0.959 / 0.970 | 0.007 | 0.014 | 82 |
+  | E, full res, per frame | 0.961 / 0.974 | 0.019 | 0.084 | 260 |
+  | T, full res, K = 5, fit | 0.953 / 0.964 | 0.008 | 0.021 | 190 |
+  | T, full res, K = 5, true motion | 0.955 / 0.965 | 0.006 | 0.018 | 141 |
+
+- **Stability: the tracker does what it was built for.** At 1/2, flicker falls from 0.097 to 0.015 (full-resolution
+  Canny: 0.047) and blink from 0.031 to 0.007 (Canny: 0.006), with F unchanged or slightly up (+0.003–0.005).
+- **Accuracy at 1/2 trades precision for recall:** P 0.982 to 0.968, R 0.955 to 0.974 (d = 2, K = 5). Cable recall
+  at 1 px rises from 0.73 to 0.91 (K = 5; 0.84 at K = 10).
+- **The precision loss sits in a few clips.** Per clip at 1/2, K = 5, d = 2 (P of E, P of T): c2000003 0.946, 0.872;
+  c2000011 0.978, 0.924; c2000010 0.981, 0.933; c2000002 0.977, 0.953; c2000014 0.977, 0.954; the other fifteen
+  lose at most 0.02. Cause not looked into. At full resolution the same clips lose more (c2000003: 0.905 to 0.785)
+  and the tracked arm ends 0.01 F below the per-frame one.
+- **The fitted motion is as good as the true one** at 1/2 (all scores equal to three decimals). At full resolution
+  one clip differs (c2000003: F 0.835 fitted, 0.885 true). On this set the motion is exactly a similarity, which
+  is the model fitted.
+- **Cost:** K = 5 is 0.73 of the per-frame time and K = 10 0.53; K = 1 costs twice the per-frame arm (the detector
+  and the tracker both run) and gains nothing. The motion fit alone is 36–50 ms per frame, a third of the tracked
+  frame. All still far from real time (6–8 frames per second at K = 10).
+- The two development clips (c2000000, c2000005) were among the easiest: F 0.985 there, 0.971 over all twenty.
