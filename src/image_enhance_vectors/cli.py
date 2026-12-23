@@ -16,6 +16,7 @@ from __future__ import annotations
 import argparse
 import csv
 import functools
+import multiprocessing
 import os
 import sys
 import time
@@ -24,7 +25,7 @@ from pathlib import Path
 
 import cv2
 
-from . import correct, refine, runinfo, score, score_refine, score_video, synth, synth_video, timing, track
+from . import correct, detect, refine, runinfo, score, score_refine, score_video, synth, synth_video, timing, track
 from .frames import sha256_file
 
 
@@ -219,8 +220,13 @@ def cmd_score_video(args: argparse.Namespace, argv: list[str]) -> int:
         settings = [s for s in settings if s["scale"] in args.scales and s["input"] in args.inputs
                     and s["arm"] in args.arms]
         settings = score_video.with_tracked(settings, args.track, args.track_motion)
+        cnn = [(name, float(thr)) for name, thr in (c.rsplit(":", 1) for c in args.cnn)]
+        settings = score_video.with_cnn(settings, cnn, args.cnn_scales, args.inputs, args.track, args.track_motion)
         if not settings or any(m not in ("fit", "true") for m in args.track_motion):
             raise ValueError("no settings left after --scales, --inputs and --arms, or an unknown --track-motion")
+        truth0 = synth_video.VideoTruth.load(args.set / names[0] / "truth.npz")
+        used = sorted({detect.model_path(name, truth0.width, truth0.height, s, args.models)
+                       for name, _ in cnn for s in args.cnn_scales})
     except (FileNotFoundError, ValueError) as e:
         print(e, file=sys.stderr)
         return 2
@@ -241,6 +247,7 @@ def cmd_score_video(args: argparse.Namespace, argv: list[str]) -> int:
               "object_interiors": "unmatched output inside objects counted as false" if args.count_interiors
               else "unmatched output inside objects (surface texture) not counted as false; reported as inside"}
     inputs = [{"path": str(p), "sha256": sha256_file(p)} for p in args.settings]
+    inputs += [{"path": str(p), "sha256": sha256_file(p)} for p in used]
     inputs.append({"path": str(args.set / "provenance.json"), "sha256": sha256_file(args.set / "provenance.json")})
     for n in names:
         p = args.set / n / "truth.npz"
@@ -253,11 +260,13 @@ def cmd_score_video(args: argparse.Namespace, argv: list[str]) -> int:
     log(f"score-video: {len(names)} clips from {args.set}, {len(settings)} settings from {', '.join(map(str, args.settings))}, "
         f"{args.workers} workers, into {tmp}")
     job = functools.partial(score_video.score_clip, args.set, settings=settings, min_contrast=args.min_contrast,
-                            border=args.border, interiors=not args.count_interiors)
+                            border=args.border, interiors=not args.count_interiors, models=args.models)
     rows: list[dict] = []
     t0 = time.monotonic()
     done = 0
-    with ProcessPoolExecutor(max_workers=args.workers) as pool:
+    # Workers are started afresh, not forked: a forked copy of a process that has ONNX Runtime's (or PyTorch's)
+    # threads can hang on its first inference.
+    with ProcessPoolExecutor(max_workers=args.workers, mp_context=multiprocessing.get_context("spawn")) as pool:
         futures = {pool.submit(job, n): n for n in names}
         for fut in as_completed(futures):
             rows.extend(fut.result())
@@ -554,6 +563,11 @@ def main(argv: list[str] | None = None) -> int:
     sv.add_argument("--track-motion", type=lambda t: tuple(t.split(",")), default=("fit",),
                     help="arm T's motion between frames: fit (from the vectors) and/or true (the generator's)")
     sv.add_argument("--scales", type=_ints, default=(1, 2, 4), help="run only the settings at these scales")
+    sv.add_argument("--cnn", nargs="*", default=[], metavar="NAME:THRESHOLD",
+                    help="CNN detectors (exported by scripts/export_cnn.py), each with the probability above which "
+                         "a pixel is an edge: adds arms D (raster), F (vectors per frame) and T (with --track)")
+    sv.add_argument("--cnn-scales", type=_ints, default=(4,), help="the scales the CNN detectors run at")
+    sv.add_argument("--models", type=Path, default=detect.MODELS_DIR, help="folder of the exported .onnx files")
     sv.add_argument("--inputs", type=lambda t: tuple(t.split(",")), default=score.INPUTS)
     sv.add_argument("--arms", type=lambda t: tuple(t.split(",")), default=("A", "C", "E"),
                     help="run only these arms of the settings files (arm T follows arm E)")

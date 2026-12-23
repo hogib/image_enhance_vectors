@@ -44,8 +44,7 @@ import cv2
 import numpy as np
 from scipy.spatial import cKDTree
 
-from . import refine, vectorize
-from .score import downscale
+from . import detect, refine, vectorize
 
 Motion = tuple[np.ndarray, np.ndarray]
 IDENTITY: Motion = (np.eye(2), np.zeros(2))
@@ -197,8 +196,12 @@ class Tracker:
     """One arm's state over a clip. step() takes the frames in order and returns the frame's polylines."""
 
     def __init__(self, s: int, sigma: float, low: float, measurement: str = "ridge",
-                 tp: TrackParams = TrackParams(), p: refine.Params | None = None):
+                 tp: TrackParams = TrackParams(), p: refine.Params | None = None, detector=None):
+        """`detector`: what proposes edges at 1/s (detect.py); Canny at (s, sigma, low) when not given."""
         self.s, self.sigma, self.low, self.measurement, self.tp = s, sigma, low, measurement, tp
+        self.detector = detect.Canny(s, sigma, low) if detector is None else detector
+        if self.detector.scale != s:
+            raise ValueError(f"the detector works at 1/{self.detector.scale}, the tracker at 1/{s}")
         self.p = refine.Params(radius=s + 1.0) if p is None else p
         self.t = 0
         self.motion: Motion = IDENTITY
@@ -338,10 +341,7 @@ class Tracker:
 
     def _detect(self, luma: np.ndarray, gray: np.ndarray) -> None:
         """The detector and the full refinement, as on a still; what is not tracked yet joins the state."""
-        small = downscale(gray, self.s)
-        if self.sigma > 0:
-            small = cv2.GaussianBlur(small, (0, 0), self.sigma)
-        edges = cv2.Canny(small, self.low, 2 * self.low) > 0
+        edges = self.detector(gray)
         if len(self.xy) and self.tp.mask_margin >= 0:
             # A coarse edge pixel lies within the band radius of its edge, and so of the tracked points on it.
             free = np.ones(edges.shape, np.uint8)
@@ -382,7 +382,8 @@ class Tracker:
                   np.concatenate([self.age, np.ones(len(idx), int)]))
 
     def step(self, luma: np.ndarray, gray: np.ndarray, true_motion: Motion | None = None) -> list[np.ndarray]:
-        """`luma`: this frame's raw linear luma (measured on); `gray`: the detector's input at full resolution;
+        """`luma`: this frame's raw linear luma (measured on); `gray`: the detector's input at full resolution
+        (grey for Canny; grey or BGR for a CNN);
         `true_motion`: the motion from the previous frame, to use in place of the fitted one (the oracle arm)."""
         tp = self.tp
         key = self.t % tp.keyframe == 0 or not len(self.xy) or self.cal is None

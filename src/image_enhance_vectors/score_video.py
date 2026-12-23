@@ -6,7 +6,9 @@ Arm E here is per frame, with no memory: every frame is detected, vectorized and
 own raw linear luma, as on the stills (M2b, step 1: the baseline for vectors carried between frames). Arm T is arm
 E's setting with the vectors carried between frames (track.Tracker; M2b, step 2): the detector runs every
 `keyframe` frames, and the motion between frames is fitted from the vectors ("fit") or taken from the generator
-("true", the oracle). Per frame and arm:
+("true", the oracle). With a CNN detector (detect.Onnx, `with_cnn`) the same three kinds of arm are D (the CNN's
+map upsampled and thinned), F (vectors per frame) and T; `detector` names the network, `low` is its threshold,
+and its `ms` includes the network's run on this machine, not on the Pi. Per frame and arm:
 
 - **Accuracy:** step-edge counts as in M1 (metrics.score_steps), with marine snow as don't-care discs. With
   `interiors` (the default), unmatched output inside an object and away from true edges is surface texture: not
@@ -37,12 +39,12 @@ import cv2
 import numpy as np
 from scipy.spatial import cKDTree
 
-from . import correct, metrics, refine, synth, track, vectorize
-from .score import downscale, upsample_thin
+from . import correct, detect, metrics, refine, synth, track, vectorize
+from .score import upsample_thin
 from .synth_video import VideoTruth, interior_mask, read_frames
 
 FLICKER_TOL = 1.0
-GROUP_FIELDS = ("input", "arm", "scale", "measurement", "keyframe", "motion", "d")
+GROUP_FIELDS = ("input", "arm", "scale", "measurement", "keyframe", "motion", "detector", "d")
 
 
 def list_clips(set_dir: Path) -> list[str]:
@@ -71,8 +73,8 @@ def load_settings(best_csvs: Path | list[Path], measurements: tuple[str, ...] = 
             else:
                 continue
             out.append({"input": r["input"], "arm": arm, "scale": int(r["scale"]), "measurement": meas,
-                        "keyframe": 0, "motion": "", "d": float(r["d"]), "sigma": float(r["sigma"]),
-                        "low": float(r["low"])})
+                        "keyframe": 0, "motion": "", "detector": "canny", "d": float(r["d"]),
+                        "sigma": float(r["sigma"]), "low": float(r["low"])})
     if not out:
         raise ValueError(f"no usable settings in {best_csvs}")
     return out
@@ -87,9 +89,28 @@ def with_tracked(settings: list[dict], keyframes: tuple[int, ...], motions: tupl
     return out
 
 
+def with_cnn(settings: list[dict], cnn: list[tuple[str, float]], scales: tuple[int, ...], inputs: tuple[str, ...],
+             keyframes: tuple[int, ...], motions: tuple[str, ...], measurement: str = "ridge",
+             tolerances: tuple[float, ...] = (1.0, 2.0)) -> list[dict]:
+    """The settings, and for every (network, threshold), scale, input and tolerance: arm D (the network's map,
+    upsampled and thinned), arm F (vectors per frame) and an arm T per keyframe interval and motion source."""
+    out = list(settings)
+    for name, threshold in cnn:
+        for s in scales:
+            for inp in inputs:
+                for d in tolerances:
+                    base = {"input": inp, "scale": s, "keyframe": 0, "motion": "", "detector": name, "d": d,
+                            "sigma": 0.0, "low": threshold}
+                    out.append({**base, "arm": "D", "measurement": ""})
+                    out.append({**base, "arm": "F", "measurement": measurement})
+                    out += [{**base, "arm": "T", "measurement": measurement, "keyframe": k, "motion": m}
+                            for k in keyframes for m in motions]
+    return out
+
+
 def _key(st: dict) -> tuple:
     return (st["input"], st["arm"], st["scale"], st["sigma"], st["low"], st["measurement"], st["keyframe"],
-            st["motion"])
+            st["motion"], st["detector"])
 
 
 def _inside(xy: np.ndarray, w: int, h: int, border: float) -> np.ndarray:
@@ -133,7 +154,7 @@ def _valid_steps(truth: synth.Truth, sid: np.ndarray, snow: tuple[np.ndarray, np
 
 
 def score_clip(set_dir: Path, name: str, settings: list[dict], min_contrast: float, border: float,
-               interiors: bool = True) -> list[dict]:
+               interiors: bool = True, models: Path = detect.MODELS_DIR) -> list[dict]:
     cv2.setNumThreads(1)
     clip_dir = set_dir / name
     vt = VideoTruth.load(clip_dir / "truth.npz")
@@ -146,7 +167,10 @@ def score_clip(set_dir: Path, name: str, settings: list[dict], min_contrast: flo
     cam = vt.camera()
     w, h = vt.width, vt.height
     detectors = sorted({_key(s) for s in settings})
-    trackers = {key: track.Tracker(key[2], key[3], key[4], key[5], track.TrackParams(keyframe=key[6]))
+    cnn = {key: detect.Onnx(detect.model_path(key[8], w, h, key[2], models), key[2], key[4])
+           for key in detectors if key[8] != "canny"}
+    trackers = {key: track.Tracker(key[2], key[3], key[4], key[5], track.TrackParams(keyframe=key[6]),
+                                   detector=cnn.get(key))
                 for key in detectors if key[1] == "T"}
     widths = sorted(set(float(x) for x in np.unique(vt.line_width_w)) | set(synth.CABLE_WIDTHS))
     prev_edges: dict[tuple, np.ndarray] = {}
@@ -164,21 +188,19 @@ def score_clip(set_dir: Path, name: str, settings: list[dict], min_contrast: flo
         edges = {}
         ms: dict[tuple, float] = {}
         luma = None
-        if any(key[1] in ("E", "T") for key in detectors):
+        if any(key[1] in ("E", "F", "T") for key in detectors):
             luma = refine.linear_luma(frames["degraded"][t])
         for key in detectors:
-            inp, arm, s, sigma, low, meas, _, motion = key
+            inp, arm, s, sigma, low, meas, _, motion, _ = key
             t0 = time.perf_counter()
-            gray = cv2.cvtColor(frames[inp][t], cv2.COLOR_BGR2GRAY)
+            # the detector's input: grey for Canny, the colour picture for a network
+            seen = frames[inp][t] if key in cnn else cv2.cvtColor(frames[inp][t], cv2.COLOR_BGR2GRAY)
             if arm == "T":
                 true = cam.motion(t - 1, t) if motion == "true" and t > 0 else None
-                edges[key] = refine.rasterize(trackers[key].step(luma, gray, true), w, h)
+                edges[key] = refine.rasterize(trackers[key].step(luma, seen, true), w, h)
             else:
-                g = downscale(gray, s)
-                if sigma > 0:
-                    g = cv2.GaussianBlur(g, (0, 0), sigma)
-                low_res = cv2.Canny(g, low, 2 * low) > 0
-                if arm == "E":
+                low_res = cnn[key](seen) if key in cnn else detect.Canny(s, sigma, low)(seen)
+                if arm in ("E", "F"):
                     chains = vectorize.control_points(vectorize.trace_chains(low_res), s)
                     r = refine.refine(luma, chains, refine.Params(radius=s + 1.0), meas)
                     edges[key] = refine.rasterize(r.polylines, w, h)
@@ -227,7 +249,8 @@ def aggregate(rows: list[dict]) -> list[dict]:
     sums: dict[tuple, dict] = defaultdict(lambda: defaultdict(float))
     per_clip: dict[tuple, dict] = defaultdict(lambda: defaultdict(lambda: [0, 0, 0]))
     for r in rows:
-        key = tuple(r[k] for k in GROUP_FIELDS)
+        # the setting is part of the key: one detector may run at several thresholds
+        key = tuple(r[k] for k in GROUP_FIELDS) + (r["sigma"], r["low"])
         acc = sums[key]
         acc["sigma"], acc["low"] = r["sigma"], r["low"]
         for k, v in r.items():
@@ -263,12 +286,12 @@ def aggregate(rows: list[dict]) -> list[dict]:
 def summary_markdown(agg: list[dict]) -> str:
     cable_cols = sorted({k for r in agg for k in r if k.startswith("cable_recall_")},
                         key=lambda k: float(k.rsplit("_", 1)[1]))
-    head = ["input", "arm", "s", "measurement", "K", "motion", "d", "sigma", "low", "P", "R", "F",
+    head = ["input", "arm", "s", "measurement", "K", "motion", "detector", "d", "sigma", "low", "P", "R", "F",
             "F per clip (min / med / max)", "blink", "flicker", "ms", "inside px/frame"] + [f"cable {k.rsplit('_', 1)[1]}px" for k in cable_cols]
     lines = ["| " + " | ".join(head) + " |", "|" + "---|" * len(head)]
     for r in agg:
         cells = [r["input"], r["arm"], str(r["scale"]), r["measurement"], str(r["keyframe"] or ""), r["motion"],
-                 f"{r['d']:g}", f"{r['sigma']:g}",
+                 r["detector"], f"{r['d']:g}", f"{r['sigma']:g}",
                  f"{r['low']:g}", f"{r['precision']:.3f}", f"{r['recall']:.3f}", f"{r['f']:.3f}",
                  f"{r['f_clip_min']:.3f} / {r['f_clip_median']:.3f} / {r['f_clip_max']:.3f}",
                  f"{r['blink']:.3f}", f"{r['flicker']:.3f}", f"{r['ms']:.1f}", f"{r['inside']:.1f}"] + [f"{r[k]:.2f}" for k in cable_cols]
