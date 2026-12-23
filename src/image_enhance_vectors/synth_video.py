@@ -182,6 +182,26 @@ class VideoTruth:
             return cls(width=int(w), height=int(h), fps=float(fps), **{k: z[k] for k in z.files if k != "meta"})
 
 
+def interior_mask(objects: list[dict], cam: Camera, t: int, w: int, h: int) -> np.ndarray:
+    """Pixels of frame t whose centre lies inside a shape (not a cable), from the clip record's `objects`: where
+    an object's surface texture is, which the truth does not list as edges."""
+    s, theta, shift = float(cam.s[t]), float(cam.theta[t]), cam.shift(t)
+    mask = np.zeros((h, w), bool)
+    for rec in objects:
+        if rec["kind"] == "polygon":
+            shape = synth.Polygon(np.asarray(rec["vertices"], np.float64))
+        elif rec["kind"] == "ellipse":
+            shape = synth.Ellipse(*rec["center"], *rec["axes"], rec["theta"])
+        else:
+            continue
+        o = shape.moved(s, theta, shift)
+        x0, y0, x1, y1 = synth._clip_box(o.bbox(), w, h, 2)
+        if x1 <= x0 or y1 <= y0:
+            continue
+        mask[y0:y1, x0:x1] |= (o.sdf(synth._grid(x0, y0, x1, y1)) < 0).reshape(y1 - y0, x1 - x0)
+    return mask
+
+
 # --- Generation ------------------------------------------------------------------------------------------------------
 
 def _warp(tex: np.ndarray, origin: tuple[float, float], A: np.ndarray, shift: np.ndarray,

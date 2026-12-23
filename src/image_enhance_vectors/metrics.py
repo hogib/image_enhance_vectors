@@ -30,9 +30,11 @@ class Counts:
     matched: int
     n_pred: int
     n_truth: int
+    inside: int = 0  # unmatched output pixels excused as lying inside an object (surface texture); not in n_pred
 
     def __add__(self, other: "Counts") -> "Counts":
-        return Counts(self.matched + other.matched, self.n_pred + other.n_pred, self.n_truth + other.n_truth)
+        return Counts(self.matched + other.matched, self.n_pred + other.n_pred, self.n_truth + other.n_truth,
+                      self.inside + other.inside)
 
     @property
     def precision(self) -> float:
@@ -171,11 +173,16 @@ def _near(points: np.ndarray, targets: np.ndarray, radius: np.ndarray | float) -
 
 def score_steps(pred_mask: np.ndarray, truth: Truth, *, d: float, min_contrast: float, contrast: str = "water",
                 border: float = 4.0, dont_care_xy: np.ndarray | None = None,
-                dont_care_r: np.ndarray | None = None) -> Counts:
+                dont_care_r: np.ndarray | None = None, interior: np.ndarray | None = None) -> Counts:
     """Step-edge counts of a full-resolution binary edge map against the synthetic truth.
 
     dont_care_xy / dont_care_r: extra discs (e.g. marine snow) where truth is not required (truth pixels within
-    r + 1 px) and an unmatched output edge within r + d px is not counted as false."""
+    r + 1 px) and an unmatched output edge within r + d px is not counted as false.
+
+    interior: a mask of the pixels inside objects. Objects carry surface texture, which the picture contains and
+    the truth does not list. An unmatched output pixel there that is not excused otherwise, and is farther than d
+    from every required truth pixel, is not counted as false but in `Counts.inside`. An unmatched pixel within d
+    of required truth (a doubled edge) stays false."""
     if pred_mask.shape != (truth.height, truth.width):
         raise ValueError(f"edge map is {pred_mask.shape[::-1]}, truth is {(truth.width, truth.height)}")
     w, h = truth.width, truth.height
@@ -205,7 +212,15 @@ def score_steps(pred_mask: np.ndarray, truth: Truth, *, d: float, min_contrast: 
     dropped = _near(loose, dont_care, d) | _near(loose, truth.line_xy.astype(np.float64), truth.line_width / 2 + d)
     if has_discs:
         dropped |= _near(loose, dont_care_xy, dont_care_r + d)
-    return Counts(int(matched.sum()), len(pred) - int(dropped.sum()), len(valid))
+    inside = 0
+    if interior is not None:
+        if interior.shape != (h, w):
+            raise ValueError(f"interior mask is {interior.shape[::-1]}, truth is {(w, h)}")
+        tex = ~dropped & interior[(loose[:, 1] - 0.5).astype(np.int64), (loose[:, 0] - 0.5).astype(np.int64)]
+        tex &= ~_near(loose, valid, d)
+        inside = int(tex.sum())
+        dropped |= tex
+    return Counts(int(matched.sum()), len(pred) - int(dropped.sum()), len(valid), inside)
 
 
 @dataclass(frozen=True)

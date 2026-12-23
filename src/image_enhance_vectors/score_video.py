@@ -8,7 +8,9 @@ E's setting with the vectors carried between frames (track.Tracker; M2b, step 2)
 `keyframe` frames, and the motion between frames is fitted from the vectors ("fit") or taken from the generator
 ("true", the oracle). Per frame and arm:
 
-- **Accuracy:** step-edge counts as in M1 (metrics.score_steps), with marine snow as don't-care discs.
+- **Accuracy:** step-edge counts as in M1 (metrics.score_steps), with marine snow as don't-care discs. With
+  `interiors` (the default), unmatched output inside an object and away from true edges is surface texture: not
+  counted as false, and reported on its own as `inside` (pixels per frame). Runs before 2026-12-23 counted it false.
 - **Blink:** each truth sample (stable id) that is valid in two consecutive frames is detected or not in each (an
   output edge pixel within d of it); blink is the share of such pairs whose state changed. An edge that flickers on
   and off scores high; it measures what a pilot sees as shimmering outlines.
@@ -25,6 +27,7 @@ other, under that run's load; it says nothing about the Pi (docs/PLAN.md, sectio
 from __future__ import annotations
 
 import csv
+import json
 import math
 import time
 from collections import defaultdict
@@ -36,7 +39,7 @@ from scipy.spatial import cKDTree
 
 from . import correct, metrics, refine, synth, track, vectorize
 from .score import downscale, upsample_thin
-from .synth_video import VideoTruth, read_frames
+from .synth_video import VideoTruth, interior_mask, read_frames
 
 FLICKER_TOL = 1.0
 GROUP_FIELDS = ("input", "arm", "scale", "measurement", "keyframe", "motion", "d")
@@ -129,10 +132,12 @@ def _valid_steps(truth: synth.Truth, sid: np.ndarray, snow: tuple[np.ndarray, np
     return sid[ok], pix[ok]
 
 
-def score_clip(set_dir: Path, name: str, settings: list[dict], min_contrast: float, border: float) -> list[dict]:
+def score_clip(set_dir: Path, name: str, settings: list[dict], min_contrast: float, border: float,
+               interiors: bool = True) -> list[dict]:
     cv2.setNumThreads(1)
     clip_dir = set_dir / name
     vt = VideoTruth.load(clip_dir / "truth.npz")
+    objects = json.loads((clip_dir / "clip.json").read_text())["objects"] if interiors else None
     frames = {"degraded": read_frames(clip_dir)}
     if len(frames["degraded"]) != vt.n_frames:
         raise ValueError(f"{name}: {len(frames['degraded'])} frames, truth has {vt.n_frames}")
@@ -155,6 +160,7 @@ def score_clip(set_dir: Path, name: str, settings: list[dict], min_contrast: flo
         lxy = truth.line_xy.astype(np.float64)
         lok = (_inside(lxy, w, h, border) & (truth.line_contrast_water >= min_contrast)
                & ~_near_discs(lxy, snow[0], snow[1] + 1.0))
+        inner = interior_mask(objects, cam, t, w, h) if objects is not None else None
         edges = {}
         ms: dict[tuple, float] = {}
         luma = None
@@ -183,12 +189,12 @@ def score_clip(set_dir: Path, name: str, settings: list[dict], min_contrast: flo
             key = _key(st)
             e = edges[key]
             c = metrics.score_steps(e, truth, d=st["d"], min_contrast=min_contrast, border=border,
-                                    dont_care_xy=snow[0], dont_care_r=snow[1])
+                                    dont_care_xy=snow[0], dont_care_r=snow[1], interior=inner)
             pred = metrics.mask_to_xy(e)
             tree = cKDTree(pred) if len(pred) else None
             det = (tree.query(valid_pix, k=1)[0] <= st["d"] + 1e-9) if tree is not None and len(valid_pix) \
                 else np.zeros(len(valid_pix), bool)
-            row = {"clip": name, "frame": t, **st, "ms": ms[key], "matched": c.matched, "n_pred": c.n_pred, "n_truth": c.n_truth,
+            row = {"clip": name, "frame": t, **st, "ms": ms[key], "matched": c.matched, "n_pred": c.n_pred, "n_truth": c.n_truth, "n_inside": c.inside,
                    "blink_changes": 0, "blink_pairs": 0, "flicker_unmatched": 0, "flicker_total": 0}
             if t > 0:
                 pids, pdet = prev_status[k]
@@ -225,7 +231,7 @@ def aggregate(rows: list[dict]) -> list[dict]:
         acc = sums[key]
         acc["sigma"], acc["low"] = r["sigma"], r["low"]
         for k, v in r.items():
-            if k in ("matched", "n_pred", "n_truth", "blink_changes", "blink_pairs", "flicker_unmatched",
+            if k in ("matched", "n_pred", "n_truth", "n_inside", "blink_changes", "blink_pairs", "flicker_unmatched",
                      "flicker_total") or k.startswith("line_"):
                 acc[k] += v
         acc["ms"] += r.get("ms", math.nan)
@@ -244,7 +250,7 @@ def aggregate(rows: list[dict]) -> list[dict]:
                    f=c.f, f_clip_min=clip_f[0], f_clip_median=float(np.median(clip_f)), f_clip_max=clip_f[-1],
                    blink=acc["blink_changes"] / acc["blink_pairs"] if acc["blink_pairs"] else math.nan,
                    flicker=acc["flicker_unmatched"] / acc["flicker_total"] if acc["flicker_total"] else math.nan,
-                   ms=acc["ms"] / acc["frames"])
+                   ms=acc["ms"] / acc["frames"], inside=acc["n_inside"] / acc["frames"])
         for k in sorted(acc):
             if k.startswith("line_det_"):
                 wd = k[len("line_det_"):]
@@ -258,13 +264,13 @@ def summary_markdown(agg: list[dict]) -> str:
     cable_cols = sorted({k for r in agg for k in r if k.startswith("cable_recall_")},
                         key=lambda k: float(k.rsplit("_", 1)[1]))
     head = ["input", "arm", "s", "measurement", "K", "motion", "d", "sigma", "low", "P", "R", "F",
-            "F per clip (min / med / max)", "blink", "flicker", "ms"] + [f"cable {k.rsplit('_', 1)[1]}px" for k in cable_cols]
+            "F per clip (min / med / max)", "blink", "flicker", "ms", "inside px/frame"] + [f"cable {k.rsplit('_', 1)[1]}px" for k in cable_cols]
     lines = ["| " + " | ".join(head) + " |", "|" + "---|" * len(head)]
     for r in agg:
         cells = [r["input"], r["arm"], str(r["scale"]), r["measurement"], str(r["keyframe"] or ""), r["motion"],
                  f"{r['d']:g}", f"{r['sigma']:g}",
                  f"{r['low']:g}", f"{r['precision']:.3f}", f"{r['recall']:.3f}", f"{r['f']:.3f}",
                  f"{r['f_clip_min']:.3f} / {r['f_clip_median']:.3f} / {r['f_clip_max']:.3f}",
-                 f"{r['blink']:.3f}", f"{r['flicker']:.3f}", f"{r['ms']:.1f}"] + [f"{r[k]:.2f}" for k in cable_cols]
+                 f"{r['blink']:.3f}", f"{r['flicker']:.3f}", f"{r['ms']:.1f}", f"{r['inside']:.1f}"] + [f"{r[k]:.2f}" for k in cable_cols]
         lines.append("| " + " | ".join(cells) + " |")
     return "\n".join(lines) + "\n"

@@ -236,7 +236,9 @@ def cmd_score_video(args: argparse.Namespace, argv: list[str]) -> int:
               "track_params": {**track.TrackParams().__dict__, "keyframe": list(args.track)},
               "refine_params": {**refine.Params().__dict__, "radius": "scale + 1"},
               "min_contrast": args.min_contrast, "border_px": args.border, "workers": args.workers,
-              "flicker_tolerance_px": score_video.FLICKER_TOL, "eeye": "video mode (ee_vis without --still)"}
+              "flicker_tolerance_px": score_video.FLICKER_TOL, "eeye": "video mode (ee_vis without --still)",
+              "object_interiors": "unmatched output inside objects counted as false" if args.count_interiors
+              else "unmatched output inside objects (surface texture) not counted as false; reported as inside"}
     inputs = [{"path": str(p), "sha256": sha256_file(p)} for p in args.settings]
     inputs.append({"path": str(args.set / "provenance.json"), "sha256": sha256_file(args.set / "provenance.json")})
     for n in names:
@@ -250,7 +252,7 @@ def cmd_score_video(args: argparse.Namespace, argv: list[str]) -> int:
     log(f"score-video: {len(names)} clips from {args.set}, {len(settings)} settings from {', '.join(map(str, args.settings))}, "
         f"{args.workers} workers, into {tmp}")
     job = functools.partial(score_video.score_clip, args.set, settings=settings, min_contrast=args.min_contrast,
-                            border=args.border)
+                            border=args.border, interiors=not args.count_interiors)
     rows: list[dict] = []
     t0 = time.monotonic()
     done = 0
@@ -482,6 +484,9 @@ def main(argv: list[str] | None = None) -> int:
                     help="which of arm E's measurements to run (model, ridge, peak)")
     sv.add_argument("--out", type=Path, required=True, help="output folder (new or empty)")
     sv.add_argument("--min-contrast", type=float, default=8.0)
+    sv.add_argument("--count-interiors", action="store_true",
+                    help="count unmatched output inside objects (surface texture) as false, as runs before "
+                         "2026-12-23 did")
     sv.add_argument("--border", type=float, default=4.0)
     sv.add_argument("--workers", type=int, default=4)
     sv.add_argument("--limit", type=int, default=0, help="score only the first N clips (0: all)")

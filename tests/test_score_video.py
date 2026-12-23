@@ -5,7 +5,7 @@ import os
 import numpy as np
 import pytest
 
-from image_enhance_vectors import cli, correct, metrics, score_video
+from image_enhance_vectors import cli, correct, metrics, score_video, synth_video
 from image_enhance_vectors.synth import Truth
 
 needs_ee_vis = pytest.mark.skipif(not os.access(correct.DEFAULT_EE_VIS, os.X_OK),
@@ -56,6 +56,44 @@ def test_score_steps_dont_care_discs():
     assert on_edge.n_truth == 75 and on_edge.recall == 1 and on_edge.n_pred <= 77
 
 
+def test_score_steps_object_interior():
+    ys = np.arange(10.1, 90, 0.2)
+    xy = np.column_stack([np.full_like(ys, 50.3), ys]).astype(np.float32)
+    n = len(xy)
+    z2, z1 = np.zeros((0, 2), np.float32), np.zeros(0, np.float32)
+    t = Truth(100, 100, xy, np.tile(np.float32([1, 0]), (n, 1)), np.full(n, 99, np.float32),
+              np.full(n, 99, np.float32), np.zeros(n, np.int16), z2, z2, z1, z1, z1, np.zeros(0, np.int16))
+    mask = np.zeros((100, 100), bool)
+    mask[10:90, 50] = True
+    mask[30:40, 70] = True   # texture inside the object (the object is the half plane x > 50)
+    mask[30:40, 20] = True   # the same outside it
+    mask[50:60, 52] = True   # a doubled edge just inside the object, 2 px from the true edge
+    interior = np.zeros((100, 100), bool)
+    interior[:, 51:] = True
+    assert metrics.score_steps(mask, t, d=2, min_contrast=8) == metrics.Counts(80, 110, 80)
+    c = metrics.score_steps(mask, t, d=2, min_contrast=8, interior=interior)
+    # the texture inside is set aside and counted on its own; outside it and the doubled edge stay false
+    assert c == metrics.Counts(80, 100, 80, 10)
+    assert c + c == metrics.Counts(160, 200, 160, 20)
+
+
+def test_interior_mask_follows_the_camera():
+    objects = [{"kind": "ellipse", "center": [60.0, 40.0], "axes": [20.0, 10.0], "theta": 0.0},
+               {"kind": "polygon", "vertices": [[100, 10], [120, 10], [120, 30], [100, 30]]},
+               {"kind": "cable", "points": [[0, 80], [160, 80]], "width": 3.0}]
+    centre = np.array([80.0, 50.0])
+    cam = synth_video.Camera(np.array([1.0, 1.0]), np.array([0.0, 0.0]), np.array([centre, centre + [10.0, 0.0]]),
+                             centre)
+    m0 = synth_video.interior_mask(objects, cam, 0, 160, 100)
+    assert m0[40, 60] and m0[40, 45] and not m0[40, 38] and not m0[52, 60]   # the ellipse
+    assert m0[20, 110] and not m0[20, 98] and not m0[32, 110]                # the square
+    assert not m0[80].any()                                                  # no cable
+    assert abs(int(m0.sum()) - (np.pi * 20 * 10 + 400)) < 40
+    # the camera moves 10 px to the right in the world: the picture moves 10 px to the left
+    m1 = synth_video.interior_mask(objects, cam, 1, 160, 100)
+    assert np.array_equal(m1[:, :-10], m0[:, 10:])
+
+
 @pytest.fixture(scope="module")
 def tiny_video_set(tmp_path_factory):
     out = tmp_path_factory.mktemp("sv") / "set"
@@ -93,6 +131,18 @@ def test_score_video_cli(tiny_video_set, tmp_path):
     assert len(summary) == 2
     for r in summary:
         assert 0 <= float(r["f"]) <= 1 and 0 <= float(r["blink"]) <= 1 and 0 <= float(r["flicker"]) <= 1
+        assert float(r["inside"]) >= 0
+    assert all("n_inside" in r for r in rows)
+    assert "inside px/frame" in (out / "summary.md").read_text()
+    # counting the interiors as false, as before: no output is set aside, and precision cannot be higher
+    old = tmp_path / "old"
+    assert cli.main(["score-video", "--set", str(tiny_video_set), "--settings", str(best), "--out", str(old),
+                     "--workers", "2", "--count-interiors"]) == 0
+    with open(old / "summary.csv") as f:
+        before = list(csv.DictReader(f))
+    for r, b in zip(summary, before):
+        assert float(b["inside"]) == 0 and float(b["precision"]) <= float(r["precision"]) + 1e-12
+        assert float(b["recall"]) == float(r["recall"])
 
 
 def test_score_video_with_arm_e_per_frame(tiny_video_set, tmp_path):
