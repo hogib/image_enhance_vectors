@@ -549,3 +549,39 @@ when the tree was dirty, `uncommitted.patch`. Entries are drafted by Claude (Opu
 - A tracked frame is now 41 ms: measure 13.6, linear luma 7.7, motion 7.3, grow 4.3, solve 3.7, the rest 4.3. From
   the first timing of the day (per-frame vectors, 146 ms at 1/2) that is a factor of 3.2 to 3.5, in Python, one
   thread.
+
+## 2026-12-23: M3, two CNN candidates read, exported and timed on the Raspberry Pi 4
+
+- **Read in full:** PiDiNet (arXiv:2108.07009) and TEED (arXiv:2308.06468). HED and DexiNed, also named in the
+  plan, were not read and are dropped on size: 14.7 M and 35 M parameters as the two papers read report them.
+- **What matters here.** PiDiNet: 73 K to 710 K parameters by variant, trained from scratch on BSDS500 and PASCAL
+  VOC Context, whose labels are boundaries marked by people; its pixel-difference convolutions become plain ones
+  for inference; no normalisation layers. Licence: MIT text under "just for research purpose, and commercial use
+  should be contacted with authors first". TEED: 58 K parameters, trained on BIPED ("perceptual edges": as many
+  edges as possible), MIT.
+- **Export** (`scripts/export_cnn.py`; upstream code in `third_party/`, weights downloaded at pinned commits and
+  hashes): one ONNX file per model and input size, all with the same interface (BGR 0..255 in, edge probability
+  out, the network's preprocessing inside the graph). ONNX Runtime against PyTorch on a random input: at most 7e-6.
+  Sidecars in `models/*.json`.
+- **Latency on the Pi** (`scripts/time_onnx.py`, Raspberry Pi 4 Model B Rev 1.5, ONNX Runtime 1.31.1 from the Pi's
+  existing `~/ortenv`, 10 warm-up and 60 measured runs each, idle machine; results in
+  `runs/2026-12-23-cnn-timing-pi/`). Median ms (1 thread / 4 threads):
+
+  | model | parameters | 320×180 | 640×360 |
+  |---|---|---|---|
+  | PiDiNet tiny-L | 77 K | 190 / 102 | 771 / 418 |
+  | PiDiNet tiny | 88 K | 280 / 147 | 1132 / 591 |
+  | PiDiNet small | 189 K | 477 / 231 | 1921 / 921 |
+  | TEED (320×184) | 59 K | 244 / 135 | 977 / 547 |
+
+  The 99th percentile is within 2 % of the median except where the board was hottest (TEED 640×360, 4 threads:
+  611 ms, 83 °C at the end; `vcgencmd get_throttled` afterwards: 0x80000, the soft temperature limit was reached
+  at some time since boot). No fan state recorded. Four threads give 1.9 times one.
+- **None fits a frame (33 ms), at either size.** The fastest is 3 frames long at 320×180 on all four cores, 6
+  frames on one core. A CNN can only be the detector that runs every several frames beside the tracker (plan,
+  section 10, point 5), and at 640×360 it would report once or twice a second.
+- **First look at the output** (one frame, c2000011 frame 100, eeye, 640×360; not a measurement): the PiDiNet
+  variants mark none of the surface texture that Canny marks inside the bright object, and outline the faint grey
+  object that Canny mostly misses; their lines are about 8 px wide and need thinning. TEED's lines are thin, its
+  background sits at 0.44, not 0, it shows the faint object in pieces, and dotted artefacts on objects cut by the
+  picture's edge.

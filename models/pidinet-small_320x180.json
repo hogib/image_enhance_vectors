@@ -1,0 +1,74 @@
+{
+ "name": "pidinet-small",
+ "file": "pidinet-small_320x180.onnx",
+ "sha256": "0642dc57ac37ee6007630d4fa0be6a0127f8a725246225c1b6b1d8b8bdef0d7d",
+ "bytes": 787674,
+ "input": {
+  "name": "bgr",
+  "shape": [
+   1,
+   3,
+   180,
+   320
+  ],
+  "dtype": "float32",
+  "meaning": "the picture as OpenCV reads it: BGR, 0..255"
+ },
+ "output": {
+  "name": "edge",
+  "shape": [
+   1,
+   1,
+   180,
+   320
+  ],
+  "dtype": "float32",
+  "meaning": "edge probability, 0..1"
+ },
+ "parameters": 189043,
+ "family": "pidinet",
+ "options": {
+  "width": 30,
+  "dil": 12,
+  "sa": true
+ },
+ "trained_on": "BSDS500 and PASCAL VOC Context (boundaries marked by people), from scratch",
+ "licence": "MIT text with the condition: research purpose only, commercial use needs the authors' consent (third_party/pidinet/LICENSE)",
+ "upstream": {
+  "repository": "https://github.com/hellozhuo/pidinet",
+  "commit": "d21aa881ed9c628571636fad39acfe1fad517ebd",
+  "weights": "table5_pidinet-small.pth",
+  "weights_sha256": "55740e3a0e6c4c3f82a921902851a86be6ad5a144db29add4ab57e1a22007f76"
+ },
+ "onnx_vs_pytorch_max_abs_diff": 1.0728836059570312e-06,
+ "opset": 17,
+ "ops": [
+  "Add",
+  "Concat",
+  "Constant",
+  "Conv",
+  "Div",
+  "Gather",
+  "MaxPool",
+  "Mul",
+  "Relu",
+  "Resize",
+  "Shape",
+  "Sigmoid",
+  "Slice",
+  "Sub"
+ ],
+ "exported": "2026-12-23T18:53:36.379107+00:00",
+ "argv": [
+  "scripts/export_cnn.py"
+ ],
+ "commit": "142979965b8320fc2ef8606cfe37a5eb8263ace2",
+ "dirty": true,
+ "versions": {
+  "torch": "2.16.0+cpu",
+  "onnx": "1.24.0",
+  "onnxruntime": "1.32.0",
+  "numpy": "2.5.5",
+  "python": "3.13.16"
+ }
+}
