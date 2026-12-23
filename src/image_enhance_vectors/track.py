@@ -310,10 +310,15 @@ class Tracker:
         if self.sigma > 0:
             small = cv2.GaussianBlur(small, (0, 0), self.sigma)
         chains = vectorize.control_points(vectorize.trace_chains(cv2.Canny(small, self.low, 2 * self.low) > 0), self.s)
-        r = refine.refine(luma, chains, self.p, self.measurement)
+        # The frame's calibration is the tracker's own (the same picture, the same bands), and a detected chain that
+        # is tracked already from end to end is left after the first pass: together most of a detector frame's cost.
+        tree = cKDTree(self.xy) if len(self.xy) else None
+        untracked = None if tree is None else (
+            lambda q: ~np.isfinite(tree.query(q, k=1, distance_upper_bound=self.tp.cover)[0]))
+        r = refine.refine(luma, chains, self.p, self.measurement, calibrated=self.cal, wanted=untracked)
         new = r.kept.copy()
-        if len(self.xy) and len(r.xy):
-            new &= ~np.isfinite(cKDTree(self.xy).query(r.xy, k=1, distance_upper_bound=self.tp.cover)[0])
+        if untracked is not None and len(r.xy):
+            new &= untracked(r.xy)
         # an edge found twice: the longer chain keeps it
         taken = np.zeros((0, 2))
         for a, b in sorted(_runs(new, chains.offsets, self.p.min_points), key=lambda ab: ab[0] - ab[1]):

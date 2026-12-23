@@ -231,3 +231,49 @@ def test_short_chain_does_not_run_into_the_next_one():
     assert r.kept.all()
     for pl in r.polylines:
         assert np.linalg.norm(np.diff(pl, axis=0), axis=1).max() < 4
+
+
+def two_discs():
+    cov = sum(synth.coverage_edge(Ellipse(cx, 80.0, 30.0, 30.0, 0.0).sdf(synth._grid(0, 0, W, H))).reshape(H, W)
+              for cx in (60.0, 180.0))
+    img = cv2.GaussianBlur((40.0 + 120.0 * cov).astype(np.float32), (0, 0), 0.8)
+    return img + np.random.default_rng(0).normal(0, 1.0, img.shape).astype(np.float32)
+
+
+def test_refine_with_the_callers_calibration_is_the_same():
+    from dataclasses import replace
+    img = two_discs()
+    chains = coarse(img, 2)
+    p = refine.Params(radius=3.0)
+    noise = refine.estimate_noise(img)
+    base = replace(p, t_floor=p.t_min)
+    cal = (refine._calibrated(img, base, "ridge", noise),
+           refine._calibrated(img, replace(base, radius=base.radius2), "ridge", noise), noise)
+    a = refine.refine(img, chains, p, "ridge")
+    b = refine.refine(img, chains, p, "ridge", calibrated=cal)
+    assert np.array_equal(a.xy, b.xy) and np.array_equal(a.kept, b.kept) and np.array_equal(a.tstat, b.tstat)
+
+
+def test_refine_leaves_the_chains_the_caller_does_not_want():
+    img = two_discs()
+    chains = coarse(img, 2)
+    p = refine.Params(radius=3.0)
+    full = refine.refine(img, chains, p, "ridge")
+    left_disc = chains.xy[:, 0] < 120
+    assert full.kept[left_disc].sum() > 50 and full.kept[~left_disc].sum() > 50
+    seen = []
+    def right_only(q):
+        seen.append(q.copy())
+        return q[:, 0] > 120
+    part = refine.refine(img, chains, p, "ridge", wanted=right_only)
+    # asked once, with the positions after the first pass: already close to the final ones
+    assert len(seen) == 1 and np.abs(seen[0] - full.xy)[full.kept].max() < 0.5
+    # the left disc is left after the first pass, the right one comes out as before (the weights are relative to
+    # the median of the points measured together, so not to the last digit)
+    assert not part.kept[left_disc].any() and not part.significant[left_disc].any()
+    assert np.array_equal(part.kept[~left_disc], full.kept[~left_disc])
+    assert np.abs(part.xy - full.xy)[~left_disc & full.kept].max() < 0.02
+    assert len(part.polylines) < len(full.polylines)
+    # nothing wanted: nothing kept, and no error
+    none = refine.refine(img, chains, p, "ridge", wanted=lambda q: np.zeros(len(q), bool))
+    assert not none.kept.any() and none.polylines == []

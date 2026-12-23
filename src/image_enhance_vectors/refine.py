@@ -308,26 +308,47 @@ def _measure(luma: np.ndarray, xy: np.ndarray, normal: np.ndarray, offsets: np.n
     return m, w, t, sig, line
 
 
-def refine(luma: np.ndarray, chains: Chains, p: Params = Params(), measurement: str = "model") -> Refined:
+def refine(luma: np.ndarray, chains: Chains, p: Params = Params(), measurement: str = "model", *,
+           calibrated: tuple[Params, Params, float] | None = None, wanted=None) -> Refined:
     """Several passes: the first searches the whole band around the coarse chain; each later one measures again in a
     narrow band centred on the previous result, so the window becomes symmetric about the edge (a window centred off the
     edge biases the fit by a few hundredths of a pixel) and a neighbouring edge is out of it. `measurement` is
-    "model" (step), "peak" (baseline) or "ridge" (step or line, per chain)."""
+    "model" (step), "peak" (baseline) or "ridge" (step or line, per chain).
+
+    `calibrated`: (p for the band, p for the narrow band, noise) of this picture, when the caller has them already
+    (the calibration is a third of the cost). `wanted`: a function of the positions after the first pass giving,
+    per point, whether the caller needs it; a chain with no wanted point is left after the first pass, its points
+    not significant and not kept (on video: an edge that is tracked already)."""
     xy, normal = chains.xy, chains.normal
     if not len(xy):
         z = np.zeros(0)
         return Refined([], xy, z, z, z.astype(bool), z, z.astype(bool), z.astype(bool))
-    noise = estimate_noise(luma)
-    p = replace(p, t_floor=p.t_min)
-    p2 = _calibrated(luma, replace(p, radius=p.radius2), measurement, noise)
-    p = _calibrated(luma, p, measurement, noise)
+    if calibrated is None:
+        noise = estimate_noise(luma)
+        p = replace(p, t_floor=p.t_min)
+        p2 = _calibrated(luma, replace(p, radius=p.radius2), measurement, noise)
+        p = _calibrated(luma, p, measurement, noise)
+    else:
+        p, p2, noise = calibrated
     m, w, t, sig, line = _measure(luma, xy, normal, chains.offsets, p, measurement, noise)
     d = np.clip(solve_offsets(m, w, chains.offsets, p), -p.radius, p.radius)
     total_m = m
-    for _ in range(p.passes - 1):
-        m, w, t, sig, line = _measure(luma, xy + d[:, None] * normal, normal, chains.offsets, p2, measurement, noise)
-        d = d + np.clip(solve_offsets(m, w, chains.offsets, p2), -p.radius2, p.radius2)
-        total_m = total_m + m
+    idx, offs = np.arange(len(xy)), chains.offsets
+    if wanted is not None and p.passes > 1:
+        need = np.asarray(wanted(xy + d[:, None] * normal), bool)
+        spans = [(a, b) for a, b in zip(offs[:-1], offs[1:]) if need[a:b].any()]
+        idx = np.concatenate([np.arange(a, b) for a, b in spans]) if spans else np.zeros(0, np.int64)
+        offs = np.concatenate([[0], np.cumsum([b - a for a, b in spans])]).astype(np.int64)
+        left = np.ones(len(xy), bool)
+        left[idx] = False
+        sig = sig & ~left
+    if len(idx):
+        for _ in range(p.passes - 1):
+            ms, ws, ts, sigs, lines = _measure(luma, xy[idx] + d[idx, None] * normal[idx], normal[idx], offs, p2,
+                                               measurement, noise)
+            d[idx] += np.clip(solve_offsets(ms, ws, offs, p2), -p.radius2, p.radius2)
+            total_m[idx] += ms
+            t[idx], sig[idx], line[idx] = ts, sigs, lines
     out = xy + d[:, None] * normal
     kept = np.zeros(len(xy), bool)
     polylines = []
