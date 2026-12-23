@@ -585,3 +585,45 @@ when the tree was dirty, `uncommitted.patch`. Entries are drafted by Claude (Opu
   object that Canny mostly misses; their lines are about 8 px wide and need thinning. TEED's lines are thin, its
   background sits at 0.44, not 0, it shows the faint object in pieces, and dotted artefacts on objects cut by the
   picture's edge.
+
+## 2026-12-23: M3, PiDiNet tiny-L at 1/4 as the detector, first scores (threshold and thin)
+
+- New: `detect.py` (Canny and exported ONNX networks behind one interface), the tracker takes any detector,
+  `score-video --cnn NAME:THRESHOLD` adds arms D (the network's map upsampled and thinned), F (vectors per frame)
+  and T (tracked). The network's probability is cut at the threshold and thinned by the chain tracer, nothing more.
+- On udap2: `uv run image-enhance-vectors score-video --set data/synth-video-dev --settings
+  runs/2026-12-21-m1-canny-thin/best.csv runs/2026-12-22-m2a-fixed-grid2/best.csv --out
+  runs/2026-12-23-m3-pidinet-preview --workers 12 --scales 2,4 --inputs eeye --arms C,E --track 5 --cnn
+  pidinet-tiny-l:0.3 pidinet-tiny-l:0.5 pidinet-tiny-l:0.7 --cnn-scales 4`; tree at `20e2e49` plus the uncommitted
+  detector code (`uncommitted.patch` in the run folder); 20 clips of 300 frames, 46 min. Run folder copied to
+  `runs/` here. **Its `summary.md` and `summary.csv` are wrong for the network's rows:** the three thresholds
+  were added up as one setting (the aggregation key had no threshold; fixed afterwards). The numbers below are
+  from its `per_frame.csv`, aggregated again with the fix. The Canny rows were not affected.
+- eeye input, d = 2 (P / R / F; blink; flicker; inside px per frame; cable recall at 1.5 px), F at d = 1:
+
+  | arm | d = 2 | F, d = 1 |
+  |---|---|---|
+  | Canny 1/2, tracked (K = 5) | 0.979 / 0.971 / 0.975; 0.007; 0.014; 22; 0.98 | 0.968 |
+  | Canny 1/4, raster (C) | 0.836 / 0.734 / 0.782; 0.061; 0.416; 142; 0.03 | 0.677 |
+  | Canny 1/4, vectors per frame (E) | 0.985 / 0.919 / 0.951; 0.047; 0.127; 32; 0.31 | 0.941 |
+  | Canny 1/4, tracked | 0.981 / 0.962 / 0.971; 0.007; 0.014; 44; 0.75 | 0.965 |
+  | PiDiNet 1/4, raster (D), 0.7 | 0.461 / 0.401 / 0.429; 0.171; 0.426; 716; 0.07 | 0.266 |
+  | PiDiNet 1/4, vectors per frame (F), 0.7 | 0.975 / 0.707 / 0.820; 0.100; 0.177; 31; 0.13 | 0.799 |
+  | PiDiNet 1/4, tracked, 0.7 | 0.979 / 0.951 / 0.965; 0.008; 0.019; 58; 0.74 | 0.957 |
+  | PiDiNet 1/4, tracked, 0.5 | 0.978 / 0.951 / 0.964; 0.008; 0.021; 87; 0.90 | 0.956 |
+  | PiDiNet 1/4, tracked, 0.3 | 0.977 / 0.942 / 0.959; 0.008; 0.022; 115; 0.95 | 0.951 |
+
+- **Tracking rescues 1/4 with Canny.** Tracked Canny at 1/4 is within 0.004 F of tracked Canny at 1/2 (0.971
+  against 0.975), where per-frame vectors lose 0.018 and the raster 0.16. Thin cables are what 1/4 still costs:
+  recall 0.75 at 1.5 px against 0.98.
+- **PiDiNet used this way does not beat Canny at the same scale:** tracked, 0.965 against 0.971, flicker 0.019
+  against 0.014, and more output inside objects, not less (58 to 115 px per frame against 44). Per frame it is far
+  worse (recall 0.71 against 0.92), and its raster is useless (F 0.43).
+- **Likely cause, not verified:** the network's lines are several pixels wide in its own input, so 20 to 30 px at
+  full resolution after 1/4; the middle of a thresholded band is not reliably within the 5 px the refinement
+  searches, and close edges merge into one band. The tracker hides most of it because an edge needs to be found
+  only once. Non-maximum suppression of the probability, in place of threshold and thin, is the thing to try
+  before judging the network.
+- At a low threshold the network finds thin cables better than Canny at 1/4 (0.95 against 0.75 at 1.5 px), at
+  the price of twice the output inside objects.
+- The set has no distractors (plan, section 10, point 6): what a learned detector is for cannot show here yet.
