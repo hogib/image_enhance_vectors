@@ -510,3 +510,42 @@ when the tree was dirty, `uncommitted.patch`. Entries are drafted by Claude (Opu
 - **K hardly matters for cost any more** (54.7 against 50.8 ms), so it can be chosen for accuracy.
 - What a tracked frame costs now: the two measurements (28 ms: the motion's on a third of the points costs as much
   as the points' own on all of them), linear luma (8), growing chain ends (4.5, a Python loop), solve (3.7).
+
+## 2026-12-23: M2b, the cuts on all twenty clips; calibration spread, motion fitted once
+
+- **Accuracy with the four cuts of the entry above**, on udap2: `uv run image-enhance-vectors score-video --set
+  data/synth-video-dev --settings runs/2026-12-22-m2a-fixed-grid2/best.csv --out runs/2026-12-23-m2b-tracked-cuts
+  --workers 12 --inputs eeye --scales 1,2 --arms E --track 5,10 --track-motion fit`; commit `ddc4e13`, clean tree;
+  20 clips of 300 frames, 29 min. Run folder copied to `runs/` here. Against `runs/2026-12-23-m2b-tracked-interiors`
+  (commit `5b58642`), eeye, fitted motion, d = 2 (P / R / F; worst clip's F; blink; flicker; ms, 12 workers):
+
+  | arm | before the cuts | with the cuts |
+  |---|---|---|
+  | T, 1/2, K = 5 | 0.978 / 0.974 / 0.976; 0.904; 0.007; 0.015; 158 | 0.979 / 0.972 / 0.975; 0.898; 0.007; 0.014; 82 |
+  | T, 1/2, K = 10 | 0.979 / 0.968 / 0.973; 0.890; 0.007; 0.014; 116 | 0.980 / 0.966 / 0.973; 0.890; 0.007; 0.013; 76 |
+  | T, full res, K = 5 | 0.973 / 0.973 / 0.973; 0.903; 0.008; 0.021; 186 | 0.974 / 0.971 / 0.973; 0.898; 0.008; 0.019; 124 |
+  | E, 1/2 (unchanged code) | 0.984 / 0.955 / 0.969; 0.918; 0.031; 0.097; 220 | the same; 219 |
+
+  The cuts cost 0.002 recall and give 0.001 precision (the mask keeps some edges beside tracked ones from being
+  born); F within 0.001; time per frame halved at K = 5.
+- **Two more changes** (uncommitted when timed; `uncommitted.patch` in the timing run's folder): the calibration
+  is taken one part per frame over five frames (noise level, four thresholds), and the motion is fitted again on a
+  frame only while a round still moves a corner by more than 1 px (`TrackParams.motion_tol`; it was 0.02 px).
+  Accuracy on c2000000 and c2000001 (laptop, old counting, d = 2) unchanged to three decimals at K = 5 and K = 10
+  (0.979 / 0.990 / 0.984; blink 0.002; flicker 0.011). Not yet run on all twenty clips.
+- **Time with all six, on udap2 (idle):** `uv run image-enhance-vectors time-track --set data/synth-video-dev
+  --settings runs/2026-12-22-m2a-fixed-grid2/best.csv --out runs/2026-12-23-m2b-track-timing2 --clips 6 --frames
+  150 --track 5,10`; the same clips and frames as `runs/2026-12-23-m2b-track-timing`. Mean ms per frame, 1/2:
+
+  | | four cuts | all six |
+  |---|---|---|
+  | motion: measure | 14.5 | 6.5 |
+  | frame between detector runs, K = 5 | 50.9 | 40.9 |
+  | frame with a detector run, K = 5 | 70.7 | 63.2 |
+  | all frames, K = 5 | 54.7 | 45.2 |
+  | all frames, K = 10 | 50.8 | 41.3 |
+  | worst frame, K = 5 / K = 10 | 139 / 140 | 107 / 87 |
+
+- A tracked frame is now 41 ms: measure 13.6, linear luma 7.7, motion 7.3, grow 4.3, solve 3.7, the rest 4.3. From
+  the first timing of the day (per-frame vectors, 146 ms at 1/2) that is a factor of 3.2 to 3.5, in Python, one
+  thread.
