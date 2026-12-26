@@ -627,3 +627,41 @@ when the tree was dirty, `uncommitted.patch`. Entries are drafted by Claude (Opu
 - At a low threshold the network finds thin cables better than Canny at 1/4 (0.95 against 0.75 at 1.5 px), at
   the price of twice the output inside objects.
 - The set has no distractors (plan, section 10, point 6): what a learned detector is for cannot show here yet.
+
+## 2026-12-24: M3, PiDiNet tiny-L at 1/4 with non-maximum suppression
+
+- New: `detect.ridge` keeps the crest of the network's probability (maximum across the line, direction from the
+  second derivatives of the smoothed map) in place of everything above the threshold; `Onnx(..., nms=True)`,
+  `score-video --cnn-nms`; those rows carry the detector name with `+nms`. On one frame (c2000011, frame 100) a
+  band of 5731 px became 1002 px of one-pixel lines.
+- On udap2: `uv run image-enhance-vectors score-video --set data/synth-video-dev --settings
+  runs/2026-12-22-m2a-fixed-grid2/best.csv --out runs/2026-12-24-m3-pidinet-nms --workers 12 --scales 4 --inputs
+  eeye --arms E --track 5 --cnn pidinet-tiny-l:0.3 pidinet-tiny-l:0.5 pidinet-tiny-l:0.7 --cnn-scales 4
+  --cnn-nms`; tree at `3556d54` plus the uncommitted suppression code (`uncommitted.patch` in the run folder);
+  20 clips of 300 frames, 34 min. Run folder copied to `runs/` here. Numbers from its `summary.md`.
+- eeye input, 1/4, d = 2 (P / R / F; blink; flicker; inside px per frame; cable recall at 1 and 1.5 px), F at
+  d = 1:
+
+  | arm | d = 2 | F, d = 1 |
+  |---|---|---|
+  | Canny, vectors per frame (E) | 0.985 / 0.919 / 0.951; 0.047; 0.127; 32; 0.42, 0.31 | 0.941 |
+  | Canny, tracked (K = 5) | 0.981 / 0.962 / 0.971; 0.007; 0.014; 44; 0.62, 0.75 | 0.965 |
+  | PiDiNet + NMS, raster (D), 0.7 | 0.469 / 0.414 / 0.440; 0.171; 0.419; 661; 0.01, 0.07 | 0.278 |
+  | PiDiNet + NMS, vectors per frame (F), 0.3 | 0.972 / 0.773 / 0.861; 0.097; 0.174; 29; 0.34, 0.36 | 0.841 |
+  | PiDiNet + NMS, vectors per frame (F), 0.7 | 0.977 / 0.752 / 0.850; 0.097; 0.163; 26; 0.01, 0.12 | 0.832 |
+  | PiDiNet + NMS, tracked, 0.3 | 0.981 / 0.946 / 0.963; 0.008; 0.015; 10; 0.93, 0.85 | 0.956 |
+  | PiDiNet + NMS, tracked, 0.5 | 0.982 / 0.946 / 0.963; 0.008; 0.015; 7; 0.69, 0.79 | 0.956 |
+  | PiDiNet + NMS, tracked, 0.7 | 0.982 / 0.942 / 0.961; 0.008; 0.015; 5; 0.51, 0.58 | 0.953 |
+
+- **PiDiNet still does not beat Canny at the same scale:** tracked, 0.963 against 0.971, all of it recall (0.946
+  against 0.962). The guess in the previous entry was wrong: suppression leaves the tracked F where threshold
+  and thin had it (0.961 to 0.963 against 0.959 to 0.965), so wide bands were not what holds the network back.
+  Why its recall is lower is not known.
+- What suppression did change: vectors per frame 0.820 to 0.850 at 0.7 (recall 0.707 to 0.752), still far below
+  Canny's 0.951; tracked flicker 0.019 to 0.022 down to 0.015, level with Canny; output inside objects 58 to 115
+  down to 5 to 10 px per frame, a quarter of Canny's 44 or less. The raster is as useless as before (0.44).
+- **Thin cables are where the network wins:** tracked at 0.3, recall 0.93 at 1 px and 0.85 at 1.5 px against
+  Canny's 0.62 and 0.75, and 0.71 against 0.07 at 0.5 px, with precision unchanged. With suppression the low
+  threshold no longer costs texture, so 0.3 is the threshold to use.
+- Cost stands as timed: 102 ms per frame for the network alone on the Pi 4 at this size with four threads.
+- The set has no distractors, as before.

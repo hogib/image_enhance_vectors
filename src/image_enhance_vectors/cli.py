@@ -221,12 +221,15 @@ def cmd_score_video(args: argparse.Namespace, argv: list[str]) -> int:
                     and s["arm"] in args.arms]
         settings = score_video.with_tracked(settings, args.track, args.track_motion)
         cnn = [(name, float(thr)) for name, thr in (c.rsplit(":", 1) for c in args.cnn)]
+        used_names = sorted({name for name, _ in cnn})
+        if args.cnn_nms:
+            cnn = [(name + "+nms", thr) for name, thr in cnn]
         settings = score_video.with_cnn(settings, cnn, args.cnn_scales, args.inputs, args.track, args.track_motion)
         if not settings or any(m not in ("fit", "true") for m in args.track_motion):
             raise ValueError("no settings left after --scales, --inputs and --arms, or an unknown --track-motion")
         truth0 = synth_video.VideoTruth.load(args.set / names[0] / "truth.npz")
         used = sorted({detect.model_path(name, truth0.width, truth0.height, s, args.models)
-                       for name, _ in cnn for s in args.cnn_scales})
+                       for name in used_names for s in args.cnn_scales})
     except (FileNotFoundError, ValueError) as e:
         print(e, file=sys.stderr)
         return 2
@@ -567,6 +570,9 @@ def main(argv: list[str] | None = None) -> int:
                     help="CNN detectors (exported by scripts/export_cnn.py), each with the probability above which "
                          "a pixel is an edge: adds arms D (raster), F (vectors per frame) and T (with --track)")
     sv.add_argument("--cnn-scales", type=_ints, default=(4,), help="the scales the CNN detectors run at")
+    sv.add_argument("--cnn-nms", action="store_true",
+                    help="take the crests of the CNN's probability (non-maximum suppression across the line) "
+                         "in place of everything above the threshold; the detector is then named NAME+nms")
     sv.add_argument("--models", type=Path, default=detect.MODELS_DIR, help="folder of the exported .onnx files")
     sv.add_argument("--inputs", type=lambda t: tuple(t.split(",")), default=score.INPUTS)
     sv.add_argument("--arms", type=lambda t: tuple(t.split(",")), default=("A", "C", "E"),

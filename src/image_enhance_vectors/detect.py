@@ -4,9 +4,11 @@ A detector is called with the picture at full resolution (grey or BGR, uint8) an
 1/s; low-res pixel j covers full-res [j s, (j + 1) s). The map need not be thin: tracing thins it. Two kinds:
 
 - `Canny`: the detector of M1 and M2 (grey, area downscale, Gaussian smoothing, Canny with high = 2 low).
-- `Onnx`: an exported CNN (scripts/export_cnn.py): BGR 0..255 in, edge probability out, cut at a threshold. The
-  picture is area-downscaled to 1/s and, where the network needs a slightly larger input (a multiple of 8), padded
-  at the bottom and right by repeating the last row and column; the output is cut back.
+- `Onnx`: an exported CNN (scripts/export_cnn.py): BGR 0..255 in, edge probability out. The picture is
+  area-downscaled to 1/s and, where the network needs a slightly larger input (a multiple of 8), padded at the
+  bottom and right by repeating the last row and column; the output is cut back. The probability becomes an edge
+  map either by a threshold alone (a network's lines are several pixels wide, and the middle of the band that the
+  tracer's thinning finds is not the ridge), or by `ridge`: non-maximum suppression across the line.
 
 ONNX Runtime is imported only when an `Onnx` detector is made.
 """
@@ -47,8 +49,31 @@ def model_path(name: str, width: int, height: int, s: int, models: Path = MODELS
     raise FileNotFoundError(f"no exported model {name} for {w}x{h} in {models} (scripts/export_cnn.py makes them)")
 
 
+def ridge(p: np.ndarray, threshold: float, sigma: float = 1.0) -> np.ndarray:
+    """The crests of a probability map above `threshold`: non-maximum suppression across the line.
+
+    The direction across a line is the direction of strongest negative curvature of the (lightly smoothed) map,
+    from its Hessian; a pixel stays if the map is concave there and no smaller than it is one pixel to either side
+    along that direction (bilinear). The result is one or two pixels wide; the tracer thins it."""
+    q = cv2.GaussianBlur(p.astype(np.float32), (0, 0), sigma) if sigma > 0 else p.astype(np.float32)
+    qxx = cv2.Sobel(q, cv2.CV_32F, 2, 0, ksize=3)
+    qyy = cv2.Sobel(q, cv2.CV_32F, 0, 2, ksize=3)
+    qxy = cv2.Sobel(q, cv2.CV_32F, 1, 1, ksize=3)
+    # eigenvector of the smaller (more negative) eigenvalue of [[qxx, qxy], [qxy, qyy]]
+    half = 0.5 * (qxx - qyy)
+    root = np.sqrt(half * half + qxy * qxy)
+    lam = 0.5 * (qxx + qyy) - root
+    theta = 0.5 * np.arctan2(2 * qxy, qxx - qyy) + np.pi / 2
+    nx, ny = np.cos(theta), np.sin(theta)
+    h, w = q.shape
+    xs, ys = np.meshgrid(np.arange(w, dtype=np.float32), np.arange(h, dtype=np.float32))
+    ahead = cv2.remap(q, xs + nx, ys + ny, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
+    behind = cv2.remap(q, xs - nx, ys - ny, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
+    return (p > threshold) & (lam < 0) & (q >= ahead) & (q > behind)
+
+
 class Onnx:
-    def __init__(self, path: Path, s: int, threshold: float, threads: int = 1):
+    def __init__(self, path: Path, s: int, threshold: float, threads: int = 1, nms: bool = False):
         import onnxruntime as ort
         key = (str(path), threads)
         if key not in _SESSIONS:
@@ -60,8 +85,8 @@ class Onnx:
         inp = self.session.get_inputs()[0]
         self.input_name = inp.name
         self.height, self.width = int(inp.shape[2]), int(inp.shape[3])
-        self.scale, self.threshold = s, threshold
-        self.name = path.stem.rsplit("_", 1)[0]
+        self.scale, self.threshold, self.nms = s, threshold, nms
+        self.name = path.stem.rsplit("_", 1)[0] + ("+nms" if nms else "")
 
     def probability(self, image: np.ndarray) -> np.ndarray:
         """Edge probability at 1/s, float32 (h / s, w / s)."""
@@ -79,4 +104,5 @@ class Onnx:
         return self.session.run(None, {self.input_name: x})[0][0, 0, :hs, :ws]
 
     def __call__(self, image: np.ndarray) -> np.ndarray:
-        return self.probability(image) > self.threshold
+        p = self.probability(image)
+        return ridge(p, self.threshold) if self.nms else p > self.threshold

@@ -167,7 +167,8 @@ def score_clip(set_dir: Path, name: str, settings: list[dict], min_contrast: flo
     cam = vt.camera()
     w, h = vt.width, vt.height
     detectors = sorted({_key(s) for s in settings})
-    cnn = {key: detect.Onnx(detect.model_path(key[8], w, h, key[2], models), key[2], key[4])
+    cnn = {key: detect.Onnx(detect.model_path(key[8].removesuffix("+nms"), w, h, key[2], models), key[2], key[4],
+                            nms=key[8].endswith("+nms"))
            for key in detectors if key[8] != "canny"}
     trackers = {key: track.Tracker(key[2], key[3], key[4], key[5], track.TrackParams(keyframe=key[6]),
                                    detector=cnn.get(key))
