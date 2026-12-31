@@ -715,3 +715,55 @@ when the tree was dirty, `uncommitted.patch`. Entries are drafted by Claude (Opu
   but the lines change every frame (patches snap sharp and soft), the outline looks cut out against its soft
   surroundings, and lines lying on streaks pinch hairline creases. `steady.py` (lines tracked through the video,
   each point pulling by the step measured under it, fades over five frames) was written for the first and third.
+
+## 2026-12-31: gate 2, second run: lines tracked through the video, measures repaired
+
+- New since the first run: `steady.py` and the method `steady:MODEL:S:K:SIGMA:STRENGTH` (lines tracked between
+  frames, the network every K frames, each point pulling by the step measured under it, fades over five frames);
+  width read from profiles averaged over five parallel ones along the edge; overshoot as the excess over eeye's own,
+  as a share of eeye's step; the network's response within 6 px of the picture's border ignored.
+- On udap2: the same nine stretches and options as the first run, 14 methods, `--out
+  runs/2026-12-31-gate2-real-steady`; commit `dce3a7f`, clean tree; 2,700 frames, 26 min. Run folder copied to
+  `runs/` here; numbers from its `summary.md`.
+- Ratios to eeye alone (width below 1 is sharper; overshoot is a share of the step, 0 for eeye):
+
+  | method | width at Canny | width at lines | overshoot at lines | flicker | matches, 1 | matches, 20 | ms |
+  |---|---|---|---|---|---|---|---|
+  | unsharp, 0.25 | 0.902 | 0.876 | 0.086 | 1.44 | 1.064 | 1.092 | 5 |
+  | unsharp, 0.5 | 0.826 | 0.784 | 0.174 | 1.96 | 1.095 | 1.088 | 5 |
+  | unsharp, 1 | 0.717 | 0.649 | 0.354 | 3.26 | 1.118 | 1.113 | 5 |
+  | warp to raw Canny (low 40), 0.5 | 0.826 | 0.898 | -0.010 | 1.13 | 0.891 | 0.898 | 26 |
+  | warp to raw Canny (low 40), 0.99 | 0.788 | 0.850 | -0.057 | 1.30 | 0.703 | 0.688 | 26 |
+  | warp to raw Canny (low 80), 0.99 | 0.797 | 0.933 | -0.030 | 1.14 | 0.853 | 0.847 | 24 |
+  | lines fresh each frame, 1/1, 0.5 | 0.922 | 0.871 | -0.013 | 1.05 | 0.935 | 0.915 | 124 |
+  | lines fresh each frame, 1/1, 0.99 | 0.841 | 0.767 | -0.043 | 1.14 | 0.854 | 0.812 | 126 |
+  | lines fresh each frame, 1/2, 0.99 | 0.889 | 0.847 | -0.019 | 1.12 | 0.889 | 0.835 | 121 |
+  | tracked, 1/1, every frame, 0.5 | 0.889 | 0.869 | -0.008 | 1.007 | 0.986 | 0.954 | 222 |
+  | tracked, 1/1, every frame, 0.99 | 0.843 | 0.792 | -0.027 | 1.033 | 0.954 | 0.882 | 222 |
+  | tracked, 1/1, every 5th frame, 0.99 | 0.832 | 0.788 | -0.032 | 1.051 | 0.934 | 0.842 | 170 |
+  | tracked, 1/2, every frame, 0.99 | 0.873 | 0.857 | -0.012 | 1.020 | 0.969 | 0.914 | 161 |
+  | tracked, 1/2, every 5th frame, 0.99 | 0.848 | 0.825 | -0.024 | 1.039 | 0.945 | 0.870 | 147 |
+
+- **At about the same width at the lines (0.77 to 0.79):** unsharp 0.5 flickers 1.96 and gains matches (1.10) with
+  an overshoot of 0.17 of the step; lines fresh each frame flicker 1.14 and keep 0.85 of the matches; tracked lines
+  flicker 1.03 and keep 0.95; with the network every 5th frame 1.05 and 0.93. The same order holds on each of the
+  three sequences (tracked, every frame: flicker 1.01 to 1.07, matches 0.93 to 0.98).
+- **Tracking removes most of the flicker and most of the loss of matches, and the detector on every 5th frame costs
+  little.** The loss of matches is not gone: 0.95 between neighbouring frames, 0.88 across 20, where unsharp
+  masking gains. Hypothesis 2's "does not hurt matching" still fails, by less.
+- **Against the warp to raw Canny the margin is wide** (flicker 1.03 against 1.30, matches 0.95 against 0.70 at
+  strength 0.99), where lines found fresh each frame had only a small one.
+- **No warp adds overshoot** (slightly negative: the profiles' excursions shrink); unsharp masking adds 0.09 to
+  0.35 of the step. With grain averaged out of the width, unsharp masking's widths hardly moved (0.83 against 0.82
+  at the Canny points for amount 0.5): the first run's caution about grain was right in principle and small in
+  effect.
+- **Steadiness says nothing about correctness** (plan, section 11): a tracker holds a wrong line as steadily as a
+  right one, and there is no edge truth here.
+- The tracked methods hold two to three times as many lines as a frame's own detection gives (harbour 01: 156
+  against 60): tracks are born from the uncovered stretches of detected lines and are not joined, so one edge is
+  several short tracks. Not looked at further.
+- Time per frame is Python on one udap2 core, 147 to 222 ms for the tracked methods against a 50 ms target on the
+  Pi 4; nothing has been done for speed.
+- By eye (harbour 01, frames 1000 to 1299, stills from a six-panel video, not kept): the outline of an object stays
+  in place over consecutive frames; a first version that fitted each line again on every frame let lines shrink
+  into rounded copies beside their edge (fixed before this run, with a test).
