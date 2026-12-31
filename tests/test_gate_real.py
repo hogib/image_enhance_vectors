@@ -63,6 +63,33 @@ def test_sharpness_rises_with_unsharp_masking():
     assert gate_real.sharpness(redraw.unsharp(img, 2.0, 1.0))[0] > gate_real.sharpness(img)[0]
 
 
+def _step_picture(blur, w=80, h=60):
+    x = np.arange(w) + 0.5
+    img = np.tile(np.where(x > 40, 180, 60).astype(np.float32), (h, 1))
+    return cv2.GaussianBlur(img, (0, 0), blur)
+
+
+def test_step_width_follows_the_blur_and_overshoot_sees_a_halo():
+    xy = np.array([[40.0, y] for y in range(10, 50)], np.float32)
+    soft, sharp = _step_picture(3.0), _step_picture(1.0)
+    pts, normal = gate_real.reference_points(soft, xy)
+    assert len(pts) == 40 and np.allclose(np.abs(normal[:, 0]), 1, atol=1e-3)
+    h_soft, w_soft, o_soft = gate_real.step_stats(gate_real.profiles(soft, pts, normal))
+    _, w_sharp, _ = gate_real.step_stats(gate_real.profiles(sharp, pts, normal))
+    assert np.allclose(h_soft, 120, atol=8)
+    # a Gaussian-blurred step's height over its steepest slope is sigma * sqrt(2 pi)
+    assert abs(np.median(w_soft) - 3.0 * 2.5066) < 0.8 and abs(np.median(w_sharp) - 2.5066) < 0.6
+    assert o_soft.max() < 0.02
+    from image_enhance_vectors import redraw
+    halo = redraw.unsharp(np.dstack([sharp] * 3).round().astype(np.uint8), 1.5, 1.5)[..., 0]
+    assert gate_real.step_stats(gate_real.profiles(halo, pts, normal))[2].mean() > 0.1
+
+
+def test_reference_points_are_thinned_to_the_limit():
+    xy = np.stack([np.full(5000, 40.0), np.linspace(5, 55, 5000)], axis=1)
+    assert len(gate_real.reference_points(_step_picture(2.0), xy)[0]) == gate_real.REF_MAX
+
+
 def test_held_out_sequences_are_refused(tmp_path, capsys):
     split = _write_sequence(tmp_path)
     code = cli.main(["gate-real", "--pieces", f"{split}:02:0", "--frames", "24", "--methods", "unsharp:2:1",
@@ -89,6 +116,8 @@ def test_gate_real_writes_rows_and_ratios(tmp_path):
     with open(out / "summary.csv", newline="") as f:
         summary = {r["method"]: r for r in csv.DictReader(f)}
     assert float(summary["eeye"]["sharp_mean_vs_eeye"]) == 1.0
+    assert float(summary["eeye"]["width_canny_vs_eeye"]) == 1.0 and eeye[0]["width_lines"] == ""
+    assert int(eeye[0]["n_canny"]) > 0 and float(summary["unsharp:2:1.5"]["over_canny"]) > float(summary["eeye"]["over_canny"])
     assert float(summary["unsharp:2:1.5"]["sharp_mean_vs_eeye"]) > 1.1
     assert float(summary["cannywarp:1:20:1.5:0.99"]["changed"]) > 0
     assert len(list((out / "samples").glob("*.png"))) == 3

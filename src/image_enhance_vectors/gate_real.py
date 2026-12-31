@@ -14,7 +14,14 @@ and is measured, per frame, by
   warp_err                flow warping error to the next frame (warp_error.py; flow from the raw frames, the same
                           for every method): steadiness, to be read beside sharpness, never alone;
   inliers_G, matches_G    ORB matches between frame t and t + G that pass the ratio test, and those that also fit
-                          one fundamental matrix (RANSAC): whether sharpening helps or hurts matching.
+                          one fundamental matrix (RANSAC): whether sharpening helps or hurts matching;
+  width_R, over_R, n_R    at reference edge points of the eeye frame (R = canny: strong Canny pixels; R = lines:
+                          points of lines fitted to the reference network's probability of that frame alone), the
+                          brightness profile across the edge is read in the output: width is the step's height over
+                          its steepest slope (pixels; the median over points), over is how far the profile leaves
+                          the range of its two plateaus, as a share of the height (the mean; unsharp masking's
+                          halo; one wider than about 6 pixels reaches the plateaus and is not seen). The points and their directions come from the eeye frame, so every method is read
+                          at the same places; two sets, because each warp is driven by one of them.
 There is no edge truth here, so nothing in this file says whether a sharpened edge is real.
 
 A stretch (sequence, first frame, number of frames) is one piece of work: its rows are written to their own file
@@ -37,6 +44,10 @@ MATCH_EVERY = 5      # matching is measured from every fifth frame
 ORB_FEATURES = 1000
 RATIO = 0.75
 RANSAC_PX = 2.0
+REF_CANNY = (1.0, 80.0)   # sigma and low threshold of the reference Canny set
+REF_MAX = 2000            # reference points per set and frame, at most
+REF_MIN_HEIGHT = 8.0      # a reference point counts if eeye's step there is at least this high (grey levels)
+PROFILE_T = np.arange(-8.0, 8.01, 0.5)
 
 
 @dataclass(frozen=True)
@@ -62,20 +73,39 @@ class Method:
         raise ValueError(f"cannot read method '{spec}' (see gate_real.py for the forms)")
 
 
+class Probabilities:
+    """A network's edge probability of the current frame, computed once however many methods ask for it."""
+
+    def __init__(self, w: int, h: int, models: Path):
+        self.w, self.h, self.models = w, h, models
+        self.nets: dict[tuple[str, int], detect.Onnx] = {}
+        self.frame_id = None
+        self.cache: dict[tuple[str, int], np.ndarray] = {}
+
+    def get(self, name: str, s: int, frame: np.ndarray, frame_id: int) -> np.ndarray:
+        if frame_id != self.frame_id:
+            self.frame_id, self.cache = frame_id, {}
+        key = (name, s)
+        if key not in self.cache:
+            if key not in self.nets:
+                self.nets[key] = detect.Onnx(detect.model_path(name, self.w, self.h, s, self.models), s, 0.5)
+            self.cache[key] = self.nets[key].probability(frame)
+        return self.cache[key]
+
+
 class Runner:
     """One method applied frame by frame; keeps what the method carries between frames."""
 
-    def __init__(self, m: Method, w: int, h: int, models: Path, ema: float, lp: redraw.LineParams):
+    def __init__(self, m: Method, w: int, h: int, probs: Probabilities, ema: float, lp: redraw.LineParams):
         self.m, self.w, self.h, self.ema, self.lp = m, w, h, ema, lp
         self.p = None
-        self.net = None
+        self.probs = probs
+        self.t = -1
         self.info: dict = {}
-        if m.kind == "lines":
-            name, s = m.args[0], m.args[1]
-            self.net = detect.Onnx(detect.model_path(name, w, h, s, models), s, lp.high)
 
     def __call__(self, frame: np.ndarray) -> np.ndarray:
         k, a = self.m.kind, self.m.args
+        self.t += 1
         if k == "eeye":
             return frame
         if k == "unsharp":
@@ -84,7 +114,7 @@ class Runner:
             edges = detect.Canny(1, a[0], a[1])(cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY))
             self.info = {"edge_px": int((edges > 0).sum())}
             return redraw.warp_to_edges(frame, redraw.mask_canvas(edges), a[2], a[3])
-        p = self.net.probability(frame)
+        p = self.probs.get(a[0], a[1], frame, self.t)
         self.p = p if self.p is None else self.ema * self.p + (1 - self.ema) * p
         lines = redraw.lines_from_probability(self.p, a[1], self.lp)
         self.info = {"lines": len(lines.lines), "bridges": len(lines.bridges)}
@@ -95,6 +125,41 @@ def sharpness(frame: np.ndarray) -> tuple[float, float]:
     g = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY).astype(np.float32)
     mag = np.hypot(cv2.Sobel(g, cv2.CV_32F, 1, 0, ksize=3), cv2.Sobel(g, cv2.CV_32F, 0, 1, ksize=3)) / 8
     return float(mag.mean()), float(np.percentile(mag, 99))
+
+
+def reference_points(gray: np.ndarray, xy: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Of the candidate points (x, y; pixel (i, j) centred at (j + 0.5, i + 0.5)), at most REF_MAX evenly taken,
+    with the unit direction across the edge there: the gradient of the lightly blurred picture."""
+    if len(xy) > REF_MAX:
+        xy = xy[np.linspace(0, len(xy) - 1, REF_MAX).round().astype(int)]
+    g = cv2.GaussianBlur(gray.astype(np.float32), (0, 0), 1.5)
+    gx, gy = cv2.Sobel(g, cv2.CV_32F, 1, 0, ksize=3), cv2.Sobel(g, cv2.CV_32F, 0, 1, ksize=3)
+    j = np.clip(np.floor(xy[:, 0]).astype(int), 0, gray.shape[1] - 1)
+    i = np.clip(np.floor(xy[:, 1]).astype(int), 0, gray.shape[0] - 1)
+    n = np.stack([gx[i, j], gy[i, j]], axis=1)
+    mag = np.hypot(n[:, 0], n[:, 1])
+    ok = mag > 1e-3
+    return xy[ok].astype(np.float32), (n[ok] / mag[ok, None]).astype(np.float32)
+
+
+def profiles(gray: np.ndarray, xy: np.ndarray, normal: np.ndarray) -> np.ndarray:
+    """(N, T) brightness across the edge at each point, at PROFILE_T pixels along its direction."""
+    x = xy[:, 0:1] + normal[:, 0:1] * PROFILE_T[None, :] - 0.5
+    y = xy[:, 1:2] + normal[:, 1:2] * PROFILE_T[None, :] - 0.5
+    return cv2.remap(gray.astype(np.float32), x.astype(np.float32), y.astype(np.float32), cv2.INTER_LINEAR,
+                     borderMode=cv2.BORDER_REPLICATE)
+
+
+def step_stats(prof: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Per profile: the step's height (far side minus near side plateau, absolute), its width (height over the
+    steepest slope, pixels) and its overshoot (how far the profile leaves the plateaus' range, over the height)."""
+    far, near = prof[:, PROFILE_T >= 6.5].mean(axis=1), prof[:, PROFILE_T <= -6.5].mean(axis=1)
+    height = np.abs(far - near)
+    slope = np.abs(np.diff(prof, axis=1)).max(axis=1) / (PROFILE_T[1] - PROFILE_T[0])
+    hi, lo = np.maximum(far, near), np.minimum(far, near)
+    over = np.maximum(prof.max(axis=1) - hi, 0) + np.maximum(lo - prof.min(axis=1), 0)
+    safe = np.maximum(height, 1e-6)
+    return height, safe / np.maximum(slope, 1e-6), over / safe
 
 
 def features(orb: cv2.ORB, frame: np.ndarray) -> tuple[np.ndarray, np.ndarray | None]:
@@ -130,19 +195,33 @@ def read_frames(images: Path, start: int, n: int) -> list[np.ndarray]:
 
 def run_piece(raw: list[np.ndarray], fps: float, methods: list[Method], models: Path = detect.MODELS_DIR,
               ema: float = 0.5, lp: redraw.LineParams = redraw.LineParams(),
-              samples: Path | None = None, tag: str = "") -> list[dict]:
-    """Rows (one per method and frame) for one stretch of raw frames."""
+              samples: Path | None = None, tag: str = "", ref_model: str | None = None) -> list[dict]:
+    """Rows (one per method and frame) for one stretch of raw frames. `ref_model` names the network whose lines
+    (full resolution, each frame alone) are the second set of reference points; None leaves that set out."""
     cv2.setNumThreads(1)
     h, w = raw[0].shape[:2]
     eeye = correct.enhance(raw, still=False, fps=fps)
     corr = warp_error.correspondences(raw)
     orb = cv2.ORB_create(nfeatures=ORB_FEATURES)
-    runners = [Runner(m, w, h, models, ema, lp) for m in methods]
+    probs = Probabilities(w, h, models)
+    runners = [Runner(m, w, h, probs, ema, lp) for m in methods]
     prev: list[np.ndarray | None] = [None] * len(methods)
     feats: list[deque] = [deque(maxlen=max(GAPS) + 1) for _ in methods]
     rows: list[dict] = []
     index: dict[tuple[int, int], dict] = {}
     for t, frame in enumerate(eeye):
+        gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+        refs = {}
+        edges = detect.Canny(1, *REF_CANNY)(gray)
+        ii, jj = np.nonzero(edges)
+        candidates = {"canny": np.stack([jj + 0.5, ii + 0.5], axis=1)}
+        if ref_model is not None:
+            fitted = redraw.lines_from_probability(probs.get(ref_model, 1, frame, t), 1, lp).lines
+            candidates["lines"] = np.concatenate(fitted) if fitted else np.zeros((0, 2))
+        for name, cand in candidates.items():
+            xy, normal = reference_points(gray, cand)
+            keep = step_stats(profiles(gray, xy, normal))[0] >= REF_MIN_HEIGHT if len(xy) else np.zeros(0, bool)
+            refs[name] = (xy[keep], normal[keep])
         for k, run in enumerate(runners):
             t0 = time.perf_counter()
             out = run(frame)
@@ -153,6 +232,15 @@ def run_piece(raw: list[np.ndarray], fps: float, methods: list[Method], models: 
                    **{f"{name}_{g}": "" for g in GAPS for name in ("matches", "inliers")},
                    "edge_px": run.info.get("edge_px", ""), "lines": run.info.get("lines", ""),
                    "bridges": run.info.get("bridges", "")}
+            out_gray = cv2.cvtColor(out, cv2.COLOR_BGR2GRAY)
+            for name in ("canny", "lines"):
+                xy, normal = refs.get(name, (np.zeros((0, 2)), None))
+                row[f"n_{name}"] = len(xy)
+                if len(xy):
+                    _, width, over = step_stats(profiles(out_gray, xy, normal))
+                    row[f"width_{name}"], row[f"over_{name}"] = float(np.median(width)), float(over.mean())
+                else:
+                    row[f"width_{name}"], row[f"over_{name}"] = "", ""
             if prev[k] is not None:
                 index[k, t - 1]["warp_err"] = float(warp_error.pair_errors([prev[k], out], corr[t - 1:t])[0])
             f = features(orb, out)
@@ -187,8 +275,12 @@ def summarize(rows: list[dict]) -> list[dict]:
                "sharp_p99": mean(rs, "sharp_p99"), "changed": mean(rs, "changed"), "warp_err": mean(rs, "warp_err")}
         for g in GAPS:
             row[f"matches_{g}"], row[f"inliers_{g}"] = mean(rs, f"matches_{g}"), mean(rs, f"inliers_{g}")
+        for name in ("canny", "lines"):
+            for key in (f"width_{name}", f"over_{name}", f"n_{name}"):
+                row[key] = mean(rs, key) if key in rs[0] else float("nan")
         if base:
-            for key in ("sharp_mean", "sharp_p99", "warp_err", *[f"inliers_{g}" for g in GAPS]):
+            for key in ("sharp_mean", "sharp_p99", "warp_err", *[f"inliers_{g}" for g in GAPS], "width_canny",
+                        "width_lines"):
                 b = mean(base, key)
                 row[f"{key}_vs_eeye"] = row[key] / b if b else float("nan")
         out.append(row)
@@ -196,10 +288,13 @@ def summarize(rows: list[dict]) -> list[dict]:
 
 
 def markdown(summary: list[dict]) -> str:
-    head = ["method", "sharp mean ×", "sharp p99 ×", "warp err ×", *[f"inliers {g} ×" for g in GAPS], "changed", "ms"]
+    head = ["method", "width at canny ×", "width at lines ×", "overshoot at canny", "overshoot at lines",
+            "sharp mean ×", "warp err ×", *[f"inliers {g} ×" for g in GAPS], "changed", "ms"]
     lines = ["| " + " | ".join(head) + " |", "|" + "---|" * len(head)]
     for r in summary:
-        cells = [r["method"]] + [f"{r.get(k + '_vs_eeye', float('nan')):.3f}" for k in
-                                 ("sharp_mean", "sharp_p99", "warp_err", *[f"inliers_{g}" for g in GAPS])]
+        ratio = lambda k: f"{r.get(k + '_vs_eeye', float('nan')):.3f}"
+        cells = [r["method"], ratio("width_canny"), ratio("width_lines"), f"{r['over_canny']:.3f}",
+                 f"{r['over_lines']:.3f}", ratio("sharp_mean"), ratio("warp_err"),
+                 *[ratio(f"inliers_{g}") for g in GAPS]]
         lines.append("| " + " | ".join(cells + [f"{r['changed']:.2f}", f"{r['ms']:.1f}"]) + " |")
     return "\n".join(lines) + "\n"

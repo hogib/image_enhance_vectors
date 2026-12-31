@@ -385,6 +385,23 @@ def _real_piece(text: str) -> tuple[Path, str, int]:
     return Path(split), seq, int(start)
 
 
+def _gate_piece(pc: dict, tmp: Path, methods: list, models: Path, ema: float, lp, samples: bool,
+                ref_model: str | None) -> tuple[str, int, str]:
+    """One stretch, start to finish, its rows written to its own file (a .part file until complete)."""
+    raw = gate_real.read_frames(Path(pc["images"]), pc["start"], pc["frames"])
+    digest = hashlib.sha256()
+    for fr in raw:
+        digest.update(fr.tobytes())
+    rows = gate_real.run_piece(raw, pc["fps"], methods, models, ema, lp, tmp / "samples" if samples else None,
+                               pc["name"], ref_model)
+    rows = [{"piece": pc["name"], **r} for r in rows]
+    target = tmp / "pieces" / f"{pc['name']}.csv"
+    part = target.with_suffix(".csv.part")
+    score.write_csv(part, rows)
+    part.rename(target)
+    return pc["name"], len(rows), digest.hexdigest()
+
+
 def cmd_gate_real(args: argparse.Namespace, argv: list[str]) -> int:
     try:
         methods = [gate_real.Method.parse(m) for m in args.methods]
@@ -394,6 +411,11 @@ def cmd_gate_real(args: argparse.Namespace, argv: list[str]) -> int:
     if "eeye" not in args.methods:
         methods.insert(0, gate_real.Method.parse("eeye"))
     pieces, inputs = [], []
+    try:
+        roots = dict(r.split("=", 1) for r in args.roots)
+    except ValueError:
+        print("--roots takes SPLITNAME=FOLDER", file=sys.stderr)
+        return 2
     for split, seq, start in args.pieces:
         rec = json.loads(split.read_text())
         info = rec["sequences"].get(seq)
@@ -405,7 +427,8 @@ def cmd_gate_real(args: argparse.Namespace, argv: list[str]) -> int:
             print(f"{split}:{seq}: frames {start} to {start + args.frames} do not fit ({info['frames']} frames, at "
                   f"least {max(gate_real.GAPS) + 2} needed)", file=sys.stderr)
             return 2
-        images = Path(rec["local_root"]).expanduser() / info["images"]
+        root = roots.get(split.stem, rec["local_root"])
+        images = Path(root).expanduser() / info["images"]
         pieces.append({"name": f"{split.stem}_{seq}_{start}_{args.frames}", "split": str(split), "sequence": seq,
                        "start": start, "frames": args.frames, "fps": info["fps"], "images": str(images)})
         inputs.append({"path": str(split), "sha256": sha256_file(split)})
@@ -413,25 +436,29 @@ def cmd_gate_real(args: argparse.Namespace, argv: list[str]) -> int:
     params = {"pieces": pieces, "methods": [m.spec for m in methods], "ema": args.ema, "samples": args.samples,
               "line_params": lp.__dict__, "gaps": list(gate_real.GAPS), "match_every": gate_real.MATCH_EVERY,
               "orb_features": gate_real.ORB_FEATURES, "ratio": gate_real.RATIO, "ransac_px": gate_real.RANSAC_PX,
-              "models": str(args.models), "opencv_threads": 1}
+              "models": str(args.models), "opencv_threads": 1, "ref_model": args.ref_model,
+              "ref_canny": list(gate_real.REF_CANNY), "ref_max": gate_real.REF_MAX,
+              "ref_min_height": gate_real.REF_MIN_HEIGHT}
     try:
         tmp, resumed = runinfo.start_or_resume(args.out, params)
     except FileExistsError as e:
         print(e, file=sys.stderr)
         return 2
-    for m in methods:
-        if m.kind == "lines":
-            for pc in pieces:
-                first = cv2.imread(str(Path(pc["images"]) / f"frame{pc['start']:06d}.png"))
-                if first is None:
-                    print(f"cannot read the first frame of {pc['name']}", file=sys.stderr)
-                    return 2
-                try:
-                    path = detect.model_path(m.args[0], first.shape[1], first.shape[0], m.args[1], args.models)
-                except FileNotFoundError as e:
-                    print(e, file=sys.stderr)
-                    return 2
-                inputs.append({"path": str(path), "sha256": sha256_file(path)})
+    nets = {(m.args[0], m.args[1]) for m in methods if m.kind == "lines"}
+    if args.ref_model:
+        nets.add((args.ref_model, 1))
+    for name, scale in sorted(nets):
+        for pc in pieces:
+            first = cv2.imread(str(Path(pc["images"]) / f"frame{pc['start']:06d}.png"))
+            if first is None:
+                print(f"cannot read the first frame of {pc['name']}", file=sys.stderr)
+                return 2
+            try:
+                path = detect.model_path(name, first.shape[1], first.shape[0], scale, args.models)
+            except FileNotFoundError as e:
+                print(e, file=sys.stderr)
+                return 2
+            inputs.append({"path": str(path), "sha256": sha256_file(path)})
     inputs.append({"path": str(correct.DEFAULT_EE_VIS), "sha256": sha256_file(correct.DEFAULT_EE_VIS)})
     prov = runinfo.provenance(argv, params, inputs)
     if resumed:
@@ -446,27 +473,30 @@ def cmd_gate_real(args: argparse.Namespace, argv: list[str]) -> int:
     t0 = time.monotonic()
     done = 0
     hashes = {}
+    todo = []
     for i, pc in enumerate(pieces, 1):
-        target = tmp / "pieces" / f"{pc['name']}.csv"
-        if target.exists():
+        if (tmp / "pieces" / f"{pc['name']}.csv").exists():
             log(f"piece {i}/{len(pieces)} {pc['name']}: already there, skipped")
-            continue
-        raw = gate_real.read_frames(Path(pc["images"]), pc["start"], pc["frames"])
-        digest = hashlib.sha256()
-        for fr in raw:
-            digest.update(fr.tobytes())
-        hashes[pc["name"]] = digest.hexdigest()
-        rows = gate_real.run_piece(raw, pc["fps"], methods, args.models, args.ema, lp,
-                                   tmp / "samples" if args.samples else None, pc["name"])
-        rows = [{"piece": pc["name"], **r} for r in rows]
-        part = target.with_suffix(".csv.part")
-        score.write_csv(part, rows)
-        part.rename(target)
+        else:
+            todo.append(pc)
+    job = functools.partial(_gate_piece, tmp=tmp, methods=methods, models=args.models, ema=args.ema, lp=lp,
+                            samples=args.samples, ref_model=args.ref_model)
+
+    def record(name: str, n_rows: int, digest: str) -> None:
+        nonlocal done
         done += 1
+        hashes[name] = digest
         elapsed = time.monotonic() - t0
-        left = sum(not (tmp / "pieces" / f"{q['name']}.csv").exists() for q in pieces)
-        log(f"piece {i}/{len(pieces)} {pc['name']}: {len(rows)} rows; elapsed {runinfo.fmt_s(elapsed)}, "
-            f"ETA {runinfo.fmt_s(elapsed / done * left)}")
+        log(f"piece {name}: {n_rows} rows ({done}/{len(todo)} of this run); elapsed {runinfo.fmt_s(elapsed)}, "
+            f"ETA {runinfo.fmt_s(elapsed / done * (len(todo) - done))}")
+
+    if args.workers > 1 and len(todo) > 1:
+        with ProcessPoolExecutor(max_workers=args.workers, mp_context=multiprocessing.get_context("spawn")) as ex:
+            for fut in as_completed([ex.submit(job, pc) for pc in todo]):
+                record(*fut.result())
+    else:
+        for pc in todo:
+            record(*job(pc))
     rows = []
     for pc in pieces:
         with open(tmp / "pieces" / f"{pc['name']}.csv", newline="") as f:
@@ -745,6 +775,11 @@ def main(argv: list[str] | None = None) -> int:
                          "(eeye alone is always included)")
     gr.add_argument("--ema", type=float, default=0.5, help="weight of the past in the network's averaged map")
     gr.add_argument("--models", type=Path, default=detect.MODELS_DIR)
+    gr.add_argument("--ref-model", default=None, help="network whose lines (full resolution, per frame) are the "
+                                                       "second set of reference edge points")
+    gr.add_argument("--roots", nargs="*", default=[], metavar="SPLITNAME=FOLDER",
+                    help="where a split's data is on this machine, if not at the record's local_root")
+    gr.add_argument("--workers", type=int, default=1, help="stretches worked on at once")
     gr.add_argument("--samples", action="store_true", help="also save each method's middle frame of each stretch")
     gr.add_argument("--out", type=Path, required=True, help="output folder (new or empty)")
 
