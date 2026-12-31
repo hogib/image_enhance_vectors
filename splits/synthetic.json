@@ -25,5 +25,21 @@
    3999999
   ],
   "role": "headline numbers: accuracy and temporal stability against exact truth (generator M0b, not written yet)"
+ },
+ "video_seabed": {
+  "dev_seeds": [
+   4000000,
+   4999999
+  ],
+  "test_seeds": [
+   5000000,
+   5999999
+  ],
+  "profile": "seabed (synth_video.py): seabed texture, ripples, soft edges, caustics, parallax, a sharp reference per frame",
+  "role": "accuracy, steadiness with correctness, and false structure of the redraw against exact truth (plan, section 11)",
+  "decided": "2027-01-01",
+  "decided_by": "H. Oğuz Bolat (go to build the second set to the proposed design)",
+  "drafted_by": "Claude (Fable 5.2): the seed ranges, disjoint from the others; record this for an AI disclosure",
+  "why": "The first video set (clean shapes on smooth water) let a contrast-only detector score 0.97 and did not carry over to real seabed (AQUALOC harbour 01, 2026-12-26)."
  }
 }

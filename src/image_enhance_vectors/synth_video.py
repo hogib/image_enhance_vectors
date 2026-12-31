@@ -21,6 +21,22 @@ stored: the stored file is exactly the camera's frame.
 
 Simplifications, recorded: the scene is planar (no parallax); an object's range, which sets its attenuation, does
 not change with zoom; no motion blur.
+
+Profile "seabed" (2027-01-01; docs/PLAN.md, section 11) is the second set, made because the first one's clean
+shapes on smooth water let a contrast-only detector score 0.97 and say nothing about real seabed. It differs in:
+  texture     background and objects carry texture whose contrast is of the order of the objects' own (several
+              scales of smooth noise plus fine noise), and patches of sand ripples (stripes) on the background;
+              most objects are close to the background in colour;
+  soft edges  the water's blur is 1.2 to 3.0 px (0.4 to 1.5 before);
+  caustics    in most clips, bright filaments of light that drift over the scene (where two drifting smooth
+              fields cross). They are in the picture and in the sharp reference; they are not edges of anything,
+              so they are not in the truth, and what a method draws on them counts against it;
+  snow        up to 300 blobs (120 before);
+  parallax    objects that have room (no other object within their travel) slide against the background as the
+              camera pans, nearer ones more: world position = base + k (c(t) - c(0)), k recorded per object and
+              per truth sample. The rest of the scene stays planar, so what hides what still never changes;
+  reference   every frame is also stored sharp: the same scene, light, water and exposure, before the blur and
+              without sensor noise (sharp/NNNNNN.jpg). It is what a sharpened frame should move toward.
 """
 from __future__ import annotations
 
@@ -38,6 +54,9 @@ from .synth import Cable, Truth
 # Seed ranges, fixed in splits/synthetic.json before the first run.
 VIDEO_DEV_SEEDS = range(2_000_000, 3_000_000)
 VIDEO_TEST_SEEDS = range(3_000_000, 4_000_000)
+SEABED_DEV_SEEDS = range(4_000_000, 5_000_000)     # profile "seabed"
+SEABED_TEST_SEEDS = range(5_000_000, 6_000_000)
+PROFILES = ("clean", "seabed")
 
 WORLD_SCALE = 2.5           # the world is this many frames wide and high
 EXPOSURE_TAU_S = 0.5        # auto-exposure smoothing
@@ -138,6 +157,14 @@ class VideoTruth:
     line_c_water: np.ndarray
     snow_xy: np.ndarray         # (T, K, 2) image
     snow_r: np.ndarray          # (K,) don't-care radius, px
+    step_par: np.ndarray | None = None   # (N,) parallax factor of each step sample's object; None: planar scene
+
+    def step_world(self, t: int, ids: np.ndarray) -> np.ndarray:
+        """World positions of step samples in frame t (objects with parallax have moved)."""
+        xy = self.step_xy_w[ids].astype(np.float64)
+        if self.step_par is None:
+            return xy
+        return xy + self.step_par[ids].astype(np.float64)[:, None] * (self.cam_c[t] - self.cam_c[0])
 
     @property
     def n_frames(self) -> int:
@@ -156,7 +183,7 @@ class VideoTruth:
         sid, lid = self.step_ids[s0:s1], self.line_ids[l0:l1]
         truth = Truth(
             self.width, self.height,
-            cam.to_image(t, self.step_xy_w[sid].astype(np.float64)).astype(np.float32),
+            cam.to_image(t, self.step_world(t, sid)).astype(np.float32),
             (self.step_n_w[sid].astype(np.float64) @ rot.T).astype(np.float32),
             self.step_c_clean[s0:s1].astype(np.float32), self.step_c_water[s0:s1].astype(np.float32),
             self.step_obj[sid].astype(np.int16),
@@ -194,7 +221,7 @@ def interior_mask(objects: list[dict], cam: Camera, t: int, w: int, h: int) -> n
             shape = synth.Ellipse(*rec["center"], *rec["axes"], rec["theta"])
         else:
             continue
-        o = shape.moved(s, theta, shift)
+        o = shape.moved(s, theta, shift + cam.A(t) @ (rec.get("parallax", 0.0) * (cam.c[t] - cam.c[0])))
         x0, y0, x1, y1 = synth._clip_box(o.bbox(), w, h, 2)
         if x1 <= x0 or y1 <= y0:
             continue
@@ -225,15 +252,40 @@ class _Scene:
     shapes: list          # (object, colour_lin, texture, texture origin, range)
     cables: list          # (Cable, colour_lin, range)
     record: dict
+    parallax: list | None = None   # per shape, its factor k; None: planar
 
 
-def _scene(rng: np.random.Generator, w: int, h: int) -> _Scene:
+def _seabed_texture(rng: np.random.Generator, th: int, tw: int) -> tuple[np.ndarray, list]:
+    """Texture of the order of the objects' own contrast: smooth noise at three scales plus fine noise."""
+    amps = [rng.uniform(0.08, 0.22), rng.uniform(0.06, 0.18), rng.uniform(0.04, 0.14)]
+    cells = [rng.uniform(40, 120), rng.uniform(12, 35), rng.uniform(4, 10)]
+    fine = rng.uniform(0.03, 0.10)
+    t = 1 + fine * synth._fine_noise(rng, th, tw)
+    for a, c in zip(amps, cells):
+        t += a * synth._smooth_noise(rng, th, tw, c)
+    return np.clip(t, 0.2, None).astype(np.float32), [*[round(a, 4) for a in amps], *[round(c, 2) for c in cells],
+                                                       round(fine, 4)]
+
+
+def _scene(rng: np.random.Generator, w: int, h: int, profile: str = "clean") -> _Scene:
     ww, wh = round(WORLD_SCALE * w), round(WORLD_SCALE * h)
+    seabed = profile == "seabed"
     bg_srgb = rng.uniform(0.15, 0.75, 3)
     grad = rng.uniform(0.0, 0.4)
     yy = (np.arange(wh, dtype=np.float32)[:, None] + 0.5) / wh
-    tex = 1 + rng.uniform(0.0, 0.12) * synth._smooth_noise(rng, wh, ww, rng.uniform(40, 160))
-    tex += rng.uniform(0.0, 0.05) * synth._fine_noise(rng, wh, ww)
+    ripples = None
+    if seabed:
+        tex, bg_tex_rec = _seabed_texture(rng, wh, ww)
+        amp, lam, phi = rng.uniform(0.0, 0.14), rng.uniform(8, 20), rng.uniform(0, np.pi)
+        xx = np.arange(ww, dtype=np.float32)[None, :] + 0.5
+        phase = 2 * np.pi * (xx * np.cos(phi) + (yy * wh) * np.sin(phi)) / lam
+        phase = phase + 3.0 * synth._smooth_noise(rng, wh, ww, rng.uniform(60, 150))      # the stripes wander
+        patch = np.clip(2.0 * synth._smooth_noise(rng, wh, ww, rng.uniform(150, 400)), 0, 1)  # in patches only
+        tex = tex * (1 + amp * patch * np.sin(phase))
+        ripples = {"amplitude": round(amp, 4), "wavelength_px": round(lam, 2), "direction_rad": round(phi, 4)}
+    else:
+        tex = 1 + rng.uniform(0.0, 0.12) * synth._smooth_noise(rng, wh, ww, rng.uniform(40, 160))
+        tex += rng.uniform(0.0, 0.05) * synth._fine_noise(rng, wh, ww)
     bg_tex = ((1 - grad * yy) * tex).astype(np.float32)
     z_bg = rng.uniform(6.0, 15.0)
     area = WORLD_SCALE ** 2
@@ -242,16 +294,20 @@ def _scene(rng: np.random.Generator, w: int, h: int) -> _Scene:
     shapes, records = [], []
     for k in range(n_shapes):
         shape = synth._random_shape(rng, ww, wh, size_ref=min(w, h))
-        colour = synth._random_colour(rng, bg_srgb, low=bool(rng.random() < 0.3))
-        amp_lo, amp_hi, cell = rng.uniform(0.0, 0.15), rng.uniform(0.0, 0.06), rng.uniform(15, 80)
+        colour = synth._random_colour(rng, bg_srgb, low=bool(rng.random() < (0.7 if seabed else 0.3)))
         bx0, by0, bx1, by1 = shape.bbox()
         ox, oy = math.floor(bx0) - 4, math.floor(by0) - 4
         tw, th = math.ceil(bx1) + 4 - ox, math.ceil(by1) + 4 - oy
-        t = 1 + amp_lo * synth._smooth_noise(rng, th, tw, cell) + amp_hi * synth._fine_noise(rng, th, tw)
+        if seabed:
+            t, tex_rec = _seabed_texture(rng, th, tw)
+        else:
+            amp_lo, amp_hi, cell = rng.uniform(0.0, 0.15), rng.uniform(0.0, 0.06), rng.uniform(15, 80)
+            t = 1 + amp_lo * synth._smooth_noise(rng, th, tw, cell) + amp_hi * synth._fine_noise(rng, th, tw)
+            tex_rec = [round(amp_lo, 4), round(amp_hi, 4), round(cell, 2)]
         shapes.append((shape, synth.srgb_to_linear(colour).astype(np.float32), t.astype(np.float32), (ox, oy),
                        float(ranges[k])))
         records.append({**shape.record(), "colour_srgb": colour.round(4).tolist(), "range_m": round(float(ranges[k]), 3),
-                        "texture": [round(amp_lo, 4), round(amp_hi, 4), round(cell, 2)]})
+                        "texture": tex_rec})
     cables = []
     for _ in range(int(rng.integers(1, 4))):
         cable = synth._random_cable(rng, ww, wh)
@@ -261,6 +317,8 @@ def _scene(rng: np.random.Generator, w: int, h: int) -> _Scene:
         records.append({**cable.record(), "colour_srgb": colour.round(4).tolist(), "range_m": round(float(z), 3)})
     record = {"world": [ww, wh], "background": {"colour_srgb": bg_srgb.round(4).tolist(), "gradient": round(grad, 4),
               "range_m": round(z_bg, 3)}, "objects": records}
+    if seabed:
+        record["background"].update(texture=bg_tex_rec, ripples=ripples)
     return _Scene((ww, wh), synth.srgb_to_linear(bg_srgb).astype(np.float32), bg_tex, z_bg, shapes, cables, record)
 
 
@@ -270,15 +328,16 @@ def _render(scene: _Scene, cam: Camera, t: int, w: int, h: int) -> tuple[np.ndar
     s, theta = float(cam.s[t]), float(cam.theta[t])
     img = scene.bg_lin[None, None, :] * _warp(scene.bg_tex, (0, 0), A, shift, (0, 0, w, h))[..., None]
     zmap = np.full((h, w), scene.z_bg, np.float32)
-    for shape, colour, tex, origin, z in scene.shapes:
-        o = shape.moved(s, theta, shift)
+    for k, (shape, colour, tex, origin, z) in enumerate(scene.shapes):
+        own = shift if scene.parallax is None else shift + A @ (scene.parallax[k] * (cam.c[t] - cam.c[0]))
+        o = shape.moved(s, theta, own)
         x0, y0, x1, y1 = synth._clip_box(o.bbox(), w, h, 2)
         if x1 <= x0 or y1 <= y0:
             continue
         cov = synth.coverage_edge(o.sdf(synth._grid(x0, y0, x1, y1))).reshape(y1 - y0, x1 - x0).astype(np.float32)
         if not cov.any():
             continue
-        fill = colour[None, None, :] * _warp(tex, origin, A, shift, (x0, y0, x1, y1))[..., None]
+        fill = colour[None, None, :] * _warp(tex, origin, A, own, (x0, y0, x1, y1))[..., None]
         sub = img[y0:y1, x0:x1]
         sub += (fill - sub) * cov[..., None]
         zsub = zmap[y0:y1, x0:x1]
@@ -345,15 +404,42 @@ class Clip:
     truth: VideoTruth
     record: dict
     clean: list[np.ndarray] | None       # BGR uint8, only with keep_clean (tests, previews)
+    sharp: list[bytes] | None = None     # profile "seabed": each frame before the blur and without sensor noise
+
+
+def _assign_parallax(rng: np.random.Generator, scene: _Scene, cam: Camera) -> float:
+    """Gives objects that have room a parallax factor (nearer: larger), in place; returns the clip's strength g.
+
+    An object's world position is base + k (c(t) - c(0)) with k = -g (1 - range / background range): as the camera
+    pans, it moves across the picture 1 + |k| times as fast as the background. Only objects whose bounding box,
+    grown by the largest travel in the clip, meets no other object's get k != 0, so what hides what never changes."""
+    g = float(rng.uniform(0.0, 0.2))
+    travel = g * float(np.abs(cam.c - cam.c[0]).max()) + 4.0
+    boxes = [sh[0].bbox() for sh in scene.shapes] + [(*c[0].p.min(0) - c[0].width, *c[0].p.max(0) + c[0].width)
+                                                      for c in scene.cables]
+    scene.parallax = []
+    for k, sh in enumerate(scene.shapes):
+        b = boxes[k]
+        alone = all(o[0] - travel > b[2] + travel or o[2] + travel < b[0] - travel
+                    or o[1] - travel > b[3] + travel or o[3] + travel < b[1] - travel
+                    for j, o in enumerate(boxes) if j != k)
+        factor = -g * (1 - sh[4] / scene.z_bg) if alone else 0.0
+        scene.parallax.append(float(factor))
+        scene.record["objects"][k]["parallax"] = round(float(factor), 5)
+    return g
 
 
 def generate_clip(seed: int, n_frames: int, fps: float = 30.0, width: int = 1280, height: int = 720, *,
-                  keep_clean: bool = False) -> Clip:
+                  keep_clean: bool = False, profile: str = "clean") -> Clip:
     """One clip, entirely determined by its arguments (keep_clean only adds outputs)."""
+    if profile not in PROFILES:
+        raise ValueError(f"unknown profile '{profile}'")
+    seabed = profile == "seabed"
     rng = np.random.default_rng(seed)
     w, h = width, height
-    scene = _scene(rng, w, h)
+    scene = _scene(rng, w, h, profile)
     cam, cam_rec = _camera_path(rng, n_frames, fps, w, h, scene.world)
+    parallax_g = _assign_parallax(rng, scene, cam) if seabed else None
 
     # Water and light, fixed for the clip (synth._water's draws, applied per frame below).
     beta = np.array([rng.uniform(0.25, 0.6), rng.uniform(0.04, 0.15), rng.uniform(0.04, 0.15)])
@@ -367,12 +453,27 @@ def generate_clip(seed: int, n_frames: int, fps: float = 30.0, width: int = 1280
     else:
         light = np.ones((h, w), np.float32)
         light_rec = {"kind": "uniform"}
-    sigma = rng.uniform(0.4, 1.5)
+    sigma = rng.uniform(1.2, 3.0) if seabed else rng.uniform(0.4, 1.5)
     photons, read = rng.uniform(300, 3000), rng.uniform(0.001, 0.006)
     quality = int(rng.integers(80, 96))
 
+    # Caustics (seabed): filaments where two smooth fields, drifting opposite ways over the world, cross.
+    caustics = None
+    if seabed:
+        amp = float(rng.uniform(0.0, 0.4)) if rng.random() < 0.7 else 0.0
+        cell, width_c = float(rng.uniform(50, 110)), float(rng.uniform(0.10, 0.22))
+        drift = rng.uniform(-2.0, 2.0, 2)          # world px per frame
+        if amp > 0:
+            ww, wh = scene.world
+            pad = int(np.abs(drift).max() * n_frames) + 4
+            f1 = synth._smooth_noise(rng, wh + 2 * pad, ww + 2 * pad, cell).astype(np.float32)
+            f2 = synth._smooth_noise(rng, wh + 2 * pad, ww + 2 * pad, cell).astype(np.float32)
+            caustics = (amp, width_c, drift, pad, f1, f2)
+        caustics_rec = {"amplitude": round(amp, 4), "cell_px": round(cell, 2), "width": round(width_c, 4),
+                        "drift_world_px_per_frame": drift.round(4).tolist()}
+
     # Marine snow: blobs in image coordinates, drifting, wrapping at the borders.
-    n_snow = int(rng.integers(0, 120))
+    n_snow = int(rng.integers(0, 300 if seabed else 120))
     snow_p0 = rng.uniform(0, 1, (n_snow, 2)) * [w, h]
     snow_v = np.column_stack([rng.uniform(-1.5, 1.5, n_snow), rng.uniform(-0.5, 1.5, n_snow)])
     snow_sigma = rng.uniform(0.5, 1.5, n_snow)
@@ -381,13 +482,23 @@ def generate_clip(seed: int, n_frames: int, fps: float = 30.0, width: int = 1280
     snow_xy = np.stack([(snow_p0 + snow_v * t) % [w, h] for t in range(n_frames)]) if n_snow else np.zeros((n_frames, 0, 2))
 
     wt = _world_truth(scene, float(cam.s.min()), float(cam.s.max()))
-    jpegs, clean_frames = [], []
+    jpegs, clean_frames, sharp_frames = [], [], []
+    step_par = None
+    if seabed:
+        step_par = np.asarray(scene.parallax, np.float32)[np.clip(wt["step_obj"], 0, len(scene.parallax) - 1)]
     step_ids, step_cc, step_cw, line_ids, line_cc, line_cw = [], [], [], [], [], []
     step_off, line_off = [0], [0]
     exposure = None
     alpha = 1 - math.exp(-1 / (fps * EXPOSURE_TAU_S))
     for t in range(n_frames):
         img, zmap = _render(scene, cam, t, w, h)
+        if caustics is not None:
+            amp, width_c, drift, pad, f1, f2 = caustics
+            A_t, shift_t = cam.A(t), cam.shift(t)
+            a = _warp(f1, (-pad + drift[0] * t, -pad + drift[1] * t), A_t, shift_t, (0, 0, w, h))
+            b = _warp(f2, (-pad - drift[0] * t, -pad - drift[1] * t), A_t, shift_t, (0, 0, w, h))
+            fil = np.exp(-((a - b) ** 2) / (2 * width_c * width_c))
+            img = img * (1 + amp * (fil - 0.35))[..., None].astype(np.float32)
         tr = np.exp(-beta[None, None, :] * zmap[..., None]).astype(np.float32)
         out = img * light[..., None] * tr + veil[None, None, :].astype(np.float32) * (1 - tr)
         for (x, y), sg, amp in zip(snow_xy[t], snow_sigma, snow_amp):
@@ -399,10 +510,17 @@ def generate_clip(seed: int, n_frames: int, fps: float = 30.0, width: int = 1280
             gy, gx = np.mgrid[y0:y1, x0:x1]
             blob = amp * np.exp(-((gx + 0.5 - x) ** 2 + (gy + 0.5 - y) ** 2) / (2 * sg * sg))
             out[y0:y1, x0:x1] += blob[..., None].astype(np.float32) * snow_col
+        unblurred = out
         out = cv2.GaussianBlur(out, (0, 0), sigma)
         k_now = float(np.clip(0.85 / max(float(np.percentile(out, 99.5)), 1e-6), 0.5, 20.0))
         exposure = k_now if exposure is None else exposure + alpha * (k_now - exposure)
         lin = np.clip(out * exposure, 0.0, 1.0)
+        if seabed:
+            ref = synth.to_bgr_u8(synth.linear_to_srgb(np.clip(unblurred * exposure, 0.0, 1.0)))
+            ok, buf = cv2.imencode(".jpg", ref, [cv2.IMWRITE_JPEG_QUALITY, 95])
+            if not ok:
+                raise RuntimeError("JPEG encode failed")
+            sharp_frames.append(buf.tobytes())
         noisy = rng.poisson(lin * photons).astype(np.float32) / photons
         noisy += rng.normal(0.0, read, lin.shape).astype(np.float32)
         ok, buf = cv2.imencode(".jpg", synth.to_bgr_u8(synth.linear_to_srgb(noisy)), [cv2.IMWRITE_JPEG_QUALITY, quality])
@@ -417,7 +535,10 @@ def generate_clip(seed: int, n_frames: int, fps: float = 30.0, width: int = 1280
             clean_frames.append(synth.to_bgr_u8(clean_srgb))
         lc, lw = synth.luma_255(clean_srgb), synth.luma_255(water_srgb)
         rot = synth._rot(float(cam.theta[t]))
-        sxy = cam.to_image(t, wt["step_xy_w"])
+        step_w = wt["step_xy_w"]
+        if step_par is not None:
+            step_w = step_w + step_par.astype(np.float64)[:, None] * (cam.c[t] - cam.c[0])
+        sxy = cam.to_image(t, step_w)
         sin = np.nonzero(synth._in_frame(sxy, w, h))[0]
         sxy, sn = sxy[sin], wt["step_n_w"][sin].astype(np.float64) @ rot.T
         for luma, dst in ((lc, step_cc), (lw, step_cw)):
@@ -446,7 +567,7 @@ def generate_clip(seed: int, n_frames: int, fps: float = 30.0, width: int = 1280
         wt["line_obj"], np.array(step_off, np.int64), cat(step_ids, np.int32), cat(step_cc, np.float16),
         cat(step_cw, np.float16), np.array(line_off, np.int64), cat(line_ids, np.int32), cat(line_cc, np.float16),
         cat(line_cw, np.float16), snow_xy.astype(np.float32),
-        (SNOW_RADIUS_SIGMAS * snow_sigma).astype(np.float32))
+        (SNOW_RADIUS_SIGMAS * snow_sigma).astype(np.float32), step_par)
     record = {"seed": seed, "width": w, "height": h, "fps": fps, "n_frames": n_frames, **scene.record,
               "camera": cam_rec,
               "water": {"beta_per_m": beta.round(4).tolist(), "veil_linear": veil.round(4).tolist(), "light": light_rec,
@@ -455,7 +576,10 @@ def generate_clip(seed: int, n_frames: int, fps: float = 30.0, width: int = 1280
                          "jpeg_quality": quality},
               "snow": {"n": n_snow},
               "n_step_samples_world": int(len(wt["step_xy_w"])), "n_line_samples_world": int(len(wt["line_xy_w"]))}
-    return Clip(seed, jpegs, truth, record, clean_frames if keep_clean else None)
+    if seabed:
+        record.update(profile="seabed", caustics=caustics_rec, parallax_strength=round(parallax_g, 5),
+                      n_objects_with_parallax=int(sum(k != 0 for k in scene.parallax)))
+    return Clip(seed, jpegs, truth, record, clean_frames if keep_clean else None, sharp_frames if seabed else None)
 
 
 def write_clip(clip: Clip, out: Path) -> None:
@@ -463,6 +587,10 @@ def write_clip(clip: Clip, out: Path) -> None:
     (out / "frames").mkdir(parents=True, exist_ok=True)
     for i, b in enumerate(clip.jpegs):
         (out / "frames" / f"{i:06d}.jpg").write_bytes(b)
+    if clip.sharp is not None:
+        (out / "sharp").mkdir(exist_ok=True)
+        for i, b in enumerate(clip.sharp):
+            (out / "sharp" / f"{i:06d}.jpg").write_bytes(b)
     clip.truth.save(out / "truth.npz")
     (out / "clip.json").write_text(json.dumps(clip.record) + "\n")
     picks = sorted({0, len(clip.jpegs) // 2, len(clip.jpegs) - 1})

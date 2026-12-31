@@ -159,16 +159,20 @@ def cmd_score(args: argparse.Namespace, argv: list[str]) -> int:
     return 0
 
 
-def _clip_job(seed: int, out: str, n_frames: int, fps: float, width: int, height: int) -> tuple[int, dict, float]:
+def _clip_job(seed: int, out: str, n_frames: int, fps: float, width: int, height: int,
+              profile: str = "clean") -> tuple[int, dict, float]:
     t0 = time.monotonic()
-    clip = synth_video.generate_clip(seed, n_frames, fps, width, height)
+    clip = synth_video.generate_clip(seed, n_frames, fps, width, height, profile=profile)
     synth_video.write_clip(clip, Path(out) / f"c{seed:07d}")
     return seed, {k: clip.record[k] for k in ("n_step_samples_world", "n_line_samples_world", "snow", "camera")}, \
         time.monotonic() - t0
 
 
 def cmd_synth_video(args: argparse.Namespace, argv: list[str]) -> int:
-    seeds_range = synth_video.VIDEO_DEV_SEEDS if args.split == "dev" else synth_video.VIDEO_TEST_SEEDS
+    if args.profile == "seabed":
+        seeds_range = synth_video.SEABED_DEV_SEEDS if args.split == "dev" else synth_video.SEABED_TEST_SEEDS
+    else:
+        seeds_range = synth_video.VIDEO_DEV_SEEDS if args.split == "dev" else synth_video.VIDEO_TEST_SEEDS
     first = seeds_range.start + args.offset
     seeds = range(first, first + args.n)
     if args.n < 0 or seeds.stop > seeds_range.stop:
@@ -189,16 +193,17 @@ def cmd_synth_video(args: argparse.Namespace, argv: list[str]) -> int:
               "exposure_tau_s": synth_video.EXPOSURE_TAU_S, "snow_radius_sigmas": synth_video.SNOW_RADIUS_SIGMAS,
               "sample_step_px": synth.SAMPLE_STEP, "contrast_probe_px": synth.CONTRAST_PROBE,
               "occlusion_margin_px": synth.OCCLUSION_MARGIN, "cable_widths_px": list(synth.CABLE_WIDTHS),
-              "workers": args.workers}
+              "workers": args.workers, "profile": args.profile}
     prov = runinfo.provenance(argv, params)  # synthetic: no input files
     runinfo.write_provenance(tmp, prov)
     log = runinfo.Log(tmp / "run.log")
-    log(f"synth-video: {args.n} {args.split} clips of {n_frames} frames ({args.seconds} s at {args.fps} fps), "
+    log(f"synth-video: {args.n} {args.split} {args.profile} clips of {n_frames} frames ({args.seconds} s at {args.fps} fps), "
         f"{args.width}x{args.height}, seeds {params['seeds']}, {args.workers} workers, into {tmp}")
     t0 = time.monotonic()
     written = 0
     with ProcessPoolExecutor(max_workers=args.workers) as pool:
-        futures = [pool.submit(_clip_job, s, str(tmp), n_frames, args.fps, args.width, args.height) for s in seeds]
+        futures = [pool.submit(_clip_job, s, str(tmp), n_frames, args.fps, args.width, args.height, args.profile)
+                   for s in seeds]
         for fut in as_completed(futures):
             seed, rec, dt = fut.result()
             written += 1
@@ -694,6 +699,8 @@ def main(argv: list[str] | None = None) -> int:
     v.add_argument("--width", type=int, default=1280)
     v.add_argument("--height", type=int, default=720)
     v.add_argument("--workers", type=int, default=4)
+    v.add_argument("--profile", choices=synth_video.PROFILES, default="clean",
+                   help="clean: the first set; seabed: texture, soft edges, caustics, parallax, a sharp reference")
 
     sv = sub.add_parser("score-video", help="arms at fixed settings on a synthetic video set: accuracy, stability")
     sv.add_argument("--set", type=Path, required=True, help="a finished synthetic video set (from synth-video)")

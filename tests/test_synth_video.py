@@ -133,3 +133,110 @@ def test_seed_ranges_match_the_split_record():
     j = json.loads((Path(__file__).resolve().parents[1] / "splits" / "synthetic.json").read_text())
     assert j["video"]["dev_seeds"] == [synth_video.VIDEO_DEV_SEEDS.start, synth_video.VIDEO_DEV_SEEDS.stop - 1]
     assert j["video"]["test_seeds"] == [synth_video.VIDEO_TEST_SEEDS.start, synth_video.VIDEO_TEST_SEEDS.stop - 1]
+
+
+# --- profile "seabed" -------------------------------------------------------------------------------------------------
+
+SW, SH, SN = 320, 192, 12
+
+
+@pytest.fixture(scope="module")
+def seabed():
+    # the first dev seed whose small clip has objects with parallax and caustics
+    for seed in range(synth_video.SEABED_DEV_SEEDS.start, synth_video.SEABED_DEV_SEEDS.start + 40):
+        c = synth_video.generate_clip(seed, SN, 30.0, SW, SH, keep_clean=True, profile="seabed")
+        if c.record["n_objects_with_parallax"] >= 2 and c.record["caustics"]["amplitude"] > 0.1 \
+                and c.record["parallax_strength"] > 0.08:
+            return c
+    raise AssertionError("no small seabed clip with parallax and caustics among the first 40 seeds")
+
+
+def _grad(bgr):
+    g = cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY).astype(np.float32)
+    return float(np.hypot(cv2.Sobel(g, cv2.CV_32F, 1, 0), cv2.Sobel(g, cv2.CV_32F, 0, 1)).mean())
+
+
+def test_seabed_is_deterministic_and_recorded(seabed):
+    again = synth_video.generate_clip(seabed.seed, SN, 30.0, SW, SH, profile="seabed")
+    assert again.jpegs == seabed.jpegs and again.sharp == seabed.sharp and again.record == seabed.record
+    r = seabed.record
+    assert r["profile"] == "seabed" and 1.2 <= r["water"]["blur_sigma_px"] <= 3.0
+    assert "ripples" in r["background"] and len(r["background"]["texture"]) == 7
+    assert all("parallax" in o for o in r["objects"] if o["kind"] != "cable")
+
+
+def test_seabed_has_a_sharp_reference_of_every_frame(seabed):
+    assert len(seabed.sharp) == SN
+    cam = cv2.imdecode(np.frombuffer(seabed.jpegs[5], np.uint8), cv2.IMREAD_COLOR)
+    ref = cv2.imdecode(np.frombuffer(seabed.sharp[5], np.uint8), cv2.IMREAD_COLOR)
+    assert ref.shape == cam.shape
+    assert _grad(ref) > 1.3 * _grad(cv2.GaussianBlur(cam, (0, 0), 1.0))          # sharper, grain aside
+    assert abs(float(ref.mean()) - float(cam.mean())) < 6                          # same light, water, exposure
+    blurred = cv2.GaussianBlur(ref, (0, 0), seabed.record["water"]["blur_sigma_px"])
+    assert np.abs(blurred.astype(float) - cam).mean() < np.abs(ref.astype(float) - cam).mean()
+
+
+def test_seabed_is_more_textured_than_the_first_set(seabed, clip):
+    first = synth_video.generate_clip(2_000_000, 4, 30.0, SW, SH, keep_clean=True)
+    assert _grad(seabed.clean[0]) > 1.5 * _grad(first.clean[0])
+
+
+def test_parallax_truth_follows_its_object(seabed):
+    vt = seabed.truth
+    assert vt.step_par is not None and (vt.step_par != 0).any() and (vt.step_par == 0).any()
+    cam = vt.camera()
+    moved = np.abs(vt.cam_c[-1] - vt.cam_c[0]).max()
+    assert moved > 5                                             # the camera pans in this clip
+    par = vt.step_par != 0
+    # a parallax sample's place in the last frame differs from the planar place by s * |k| * the camera's travel
+    t = SN - 1
+    ids = np.nonzero(par)[0][:200]
+    planar = cam.to_image(t, vt.step_xy_w[ids].astype(np.float64))
+    actual = cam.to_image(t, vt.step_world(t, ids))
+    expect = vt.cam_s[t] * np.abs(vt.step_par[ids])[:, None] * np.abs(vt.cam_c[t] - vt.cam_c[0])[None, :]
+    np.testing.assert_allclose(np.abs(actual - planar), np.abs(expect @ np.abs(synth._rot(float(vt.cam_theta[t]))).T),
+                               atol=0.35 * float(np.abs(expect).max()) + 1e-6)
+    # and the truth lies on the step of the rendered clean frame, for parallax objects as for the others
+    truth, sid, _ = vt.frame(t)
+    lin = synth.srgb_to_linear(seabed.clean[t][..., ::-1].astype(np.float64) / 255)
+    luma = 255 * (0.299 * lin[..., 0] + 0.587 * lin[..., 1] + 0.114 * lin[..., 2])
+    for which in (vt.step_par[sid] != 0, vt.step_par[sid] == 0):
+        sel = which & (truth.step_contrast_clean > 40)
+        if sel.sum() < 30:
+            continue
+        xy, n = truth.step_xy[sel].astype(np.float64), truth.step_normal[sel].astype(np.float64)
+        mid = synth._sample_bilinear(luma, xy)
+        a = synth._sample_bilinear(luma, xy + synth.CONTRAST_PROBE * n)
+        b = synth._sample_bilinear(luma, xy - synth.CONTRAST_PROBE * n)
+        assert np.median(np.abs(mid - (a + b) / 2) / np.abs(a - b)) < 0.2
+
+
+def test_seabed_writes_sharp_frames_and_parallax_in_the_truth_file(tmp_path, seabed):
+    synth_video.write_clip(seabed, tmp_path / "c")
+    assert len(list((tmp_path / "c" / "sharp").glob("*.jpg"))) == SN
+    vt = VideoTruth.load(tmp_path / "c" / "truth.npz")
+    assert np.array_equal(vt.step_par, seabed.truth.step_par)
+    objects = json.loads((tmp_path / "c" / "clip.json").read_text())["objects"]
+    mask = synth_video.interior_mask(objects, vt.camera(), SN - 1, SW, SH)
+    truth, sid, _ = vt.frame(SN - 1)
+    par = vt.step_par[sid] != 0
+    if par.sum() > 20:      # the interiors follow parallax objects too: their truth lies on the mask's border
+        xy = truth.step_xy[par] + 2.0 * truth.step_normal[par]
+        inside = mask[np.clip(xy[:, 1].astype(int), 0, SH - 1), np.clip(xy[:, 0].astype(int), 0, SW - 1)]
+        xy2 = truth.step_xy[par] - 2.0 * truth.step_normal[par]
+        inside2 = mask[np.clip(xy2[:, 1].astype(int), 0, SH - 1), np.clip(xy2[:, 0].astype(int), 0, SW - 1)]
+        assert np.mean(inside != inside2) > 0.8
+
+
+def test_the_first_profile_is_unchanged_and_unknown_profiles_are_refused():
+    a = synth_video.generate_clip(2_000_003, 4, 30.0, W, H)
+    assert a.sharp is None and a.truth.step_par is None and "profile" not in a.record
+    with pytest.raises(ValueError):
+        synth_video.generate_clip(2_000_003, 4, 30.0, W, H, profile="other")
+
+
+def test_seabed_seed_ranges_match_the_split_record():
+    j = json.loads((Path(__file__).resolve().parents[1] / "splits" / "synthetic.json").read_text())
+    assert j["video_seabed"]["dev_seeds"] == [synth_video.SEABED_DEV_SEEDS.start, synth_video.SEABED_DEV_SEEDS.stop - 1]
+    assert j["video_seabed"]["test_seeds"] == [synth_video.SEABED_TEST_SEEDS.start,
+                                               synth_video.SEABED_TEST_SEEDS.stop - 1]
