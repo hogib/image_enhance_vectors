@@ -75,6 +75,25 @@ def start(out: Path) -> Path:
     return tmp
 
 
+def start_or_resume(out: Path, params: dict) -> tuple[Path, bool]:
+    """OUT.tmp for a run whose work is written in pieces: a leftover OUT.tmp is taken up again if its recorded
+    parameters are the ones asked for now (True is returned then), and refused otherwise."""
+    if out.exists() and any(out.iterdir()):
+        raise FileExistsError(f"{out} exists and is not empty; choose a new folder")
+    tmp = out.with_name(out.name + ".tmp")
+    record = tmp / "provenance.json"
+    if tmp.exists() and any(tmp.iterdir()):
+        try:
+            old = json.loads(record.read_text())["parameters"]
+        except (OSError, ValueError, KeyError):
+            raise FileExistsError(f"{tmp} exists from an unfinished run without a readable record; remove it first")
+        if old != json.loads(json.dumps(params)):
+            raise FileExistsError(f"{tmp} exists from an unfinished run with other parameters; remove it first")
+        return tmp, True
+    tmp.mkdir(parents=True, exist_ok=True)
+    return tmp, False
+
+
 def uncommitted_patch() -> str:
     """The working tree's changes against HEAD, untracked files included (as additions), for a dirty run's record."""
     parts = [subprocess.run(["git", "-C", str(REPO), "diff", "HEAD", "--binary"], capture_output=True,

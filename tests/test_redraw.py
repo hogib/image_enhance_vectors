@@ -1,0 +1,101 @@
+import cv2
+import numpy as np
+
+from image_enhance_vectors import redraw
+
+
+def _step(w=80, h=60, x0=40.0, blur=2.5, lo=60, hi=180):
+    """A vertical step at x = x0 (pixel j centred at j + 0.5), blurred."""
+    x = np.arange(w) + 0.5
+    row = np.where(x > x0, hi, lo).astype(np.float32)
+    img = np.tile(row, (h, 1))
+    img = cv2.GaussianBlur(img, (0, 0), blur)
+    return np.dstack([img] * 3).round().astype(np.uint8)
+
+
+def _width(img):
+    """Columns the middle row needs to go from 10 % to 90 % of its step."""
+    r = img[img.shape[0] // 2, :, 0].astype(float)
+    a, b = r.min(), r.max()
+    return int(((r > a + 0.1 * (b - a)) & (r < a + 0.9 * (b - a))).sum())
+
+
+def test_displacement_is_zero_at_the_edge_and_far_away():
+    d = np.array([0.0, 1.0, 2.0, 30.0])
+    out = redraw.displacement(d, sigma=2.0, strength=0.99)
+    assert out[0] == 0 and out[3] < 1e-6 and out[1] > 0 and out[2] > 0
+
+
+def test_warp_to_a_line_steepens_a_blurred_step_and_keeps_the_plateaus():
+    img = _step()
+    lines = redraw.Lines([np.array([[40.0, y] for y in np.arange(0.0, 60.5, 1.0)])])
+    out = redraw.warp_to_edges(img, lines.canvas(80, 60), sigma=2.5, strength=0.99)
+    assert _width(out) <= _width(img) - 3
+    assert np.abs(out[:, :25].astype(int) - img[:, :25]).max() <= 1      # farther than 3 sigma: untouched
+    assert np.abs(out[:, 55:].astype(int) - img[:, 55:]).max() <= 1
+    assert out.min() >= img.min() and out.max() <= img.max() + 1         # values moved, none invented
+    mid = out[30, :, 0].astype(int)
+    assert abs(int(np.argmax(np.diff(mid))) + 1 - 40) <= 1               # the step stays where the line is
+
+
+def test_warp_from_raw_edge_pixels_also_steepens():
+    img = _step()
+    mask = np.zeros((60, 80), np.uint8)
+    mask[:, 40] = 1
+    out = redraw.warp_to_edges(img, redraw.mask_canvas(mask), sigma=2.5, strength=0.99)
+    assert _width(out) < _width(img)
+
+
+def test_no_edges_or_no_strength_returns_the_picture():
+    img = _step()
+    assert np.array_equal(redraw.warp_to_edges(img, np.zeros((60, 80), np.uint8), 2.0, 0.99), img)
+    lines = redraw.Lines([np.array([[40.0, 0.0], [40.0, 60.0]])])
+    assert np.array_equal(redraw.warp_to_edges(img, lines.canvas(80, 60), 2.0, 0.0), img)
+
+
+def test_a_bridge_pulls_less_than_a_line():
+    img = _step()
+    seg = np.array([[40.0, 0.0], [40.0, 60.0]])
+    as_line = redraw.warp_to_edges(img, redraw.Lines([seg]).canvas(80, 60), 2.5, 0.99)
+    as_bridge = redraw.warp_to_edges(img, redraw.Lines([], [seg]).canvas(80, 60), 2.5, 0.99)
+    assert _width(as_line) < _width(as_bridge) <= _width(img)
+
+
+def test_unsharp_raises_contrast_at_a_step_and_overshoots():
+    img = _step()
+    out = redraw.unsharp(img, 2.0, 1.5)
+    assert out.max() > img.max() and out.min() < img.min()
+
+
+def _ridge_map(h=64, w=96, gap=None):
+    """A probability ridge along a gently curved line, optionally with a gap between two columns."""
+    yy, xx = np.mgrid[0:h, 0:w].astype(np.float32)
+    centre = 30 + 6 * np.sin(xx / 30)
+    p = 0.8 * np.exp(-((yy + 0.5 - centre) ** 2) / (2 * 1.5 ** 2))
+    if gap:
+        p[:, gap[0]:gap[1]] *= 0.12
+    return p
+
+
+def test_lines_follow_a_ridge_smoothly():
+    lines = redraw.lines_from_probability(_ridge_map())
+    assert len(lines.lines) == 1 and not lines.bridges
+    xy = lines.lines[0]
+    assert np.abs(xy[:, 1] - (30 + 6 * np.sin((xy[:, 0] - 0.5) / 30))).max() < 0.8
+    turn = np.abs(np.diff(np.unwrap(np.arctan2(*np.diff(xy, axis=0).T[::-1]))))
+    assert turn.max() < 0.35   # no pixel staircase left
+
+
+def test_a_gap_with_faint_support_is_bridged_and_one_without_is_not():
+    with_support = redraw.lines_from_probability(_ridge_map(gap=(45, 53)))
+    assert len(with_support.lines) == 2 and len(with_support.bridges) == 1
+    b = with_support.bridges[0]
+    assert 8 <= np.hypot(*(b[-1] - b[0])) <= 16
+    p = _ridge_map(gap=(45, 53))
+    p[:, 45:53] = 0
+    assert not redraw.lines_from_probability(p).bridges
+
+
+def test_lines_scale_to_full_resolution():
+    lines = redraw.lines_from_probability(_ridge_map(), s=2)
+    assert lines.lines[0][:, 0].max() > 150

@@ -1,0 +1,132 @@
+import csv
+import json
+import os
+
+import cv2
+import numpy as np
+import pytest
+
+from image_enhance_vectors import cli, correct, gate_real
+
+needs_ee_vis = pytest.mark.skipif(not os.access(correct.DEFAULT_EE_VIS, os.X_OK),
+                                  reason="native/build/ee_vis not built (make -C native)")
+
+
+def _scene(w=160, h=120, seed=0):
+    """A textured picture with a few blurred shapes, larger than the frame so it can be panned."""
+    rng = np.random.default_rng(seed)
+    big = np.full((h + 60, w + 60), 90, np.float32)
+    for _ in range(25):
+        c = (int(rng.integers(0, w + 60)), int(rng.integers(0, h + 60)))
+        cv2.circle(big, c, int(rng.integers(5, 16)), float(rng.integers(40, 200)), -1)
+    big = cv2.GaussianBlur(big, (0, 0), 1.5) + rng.normal(0, 2, big.shape).astype(np.float32)
+    return np.clip(big, 0, 255).astype(np.uint8)
+
+
+def _write_sequence(root, n=24, w=160, h=120):
+    images = root / "seq" / "images"
+    images.mkdir(parents=True)
+    big = _scene(w, h)
+    for i in range(n):
+        frame = big[10 + i // 2:10 + i // 2 + h, 5 + i:5 + i + w]
+        cv2.imwrite(str(images / f"frame{i:06d}.png"), frame)
+    split = root / "split.json"
+    split.write_text(json.dumps({"local_root": str(root), "sequences": {
+        "01": {"split": "dev", "frames": n, "fps": 20, "images": "seq/images"},
+        "02": {"split": "test", "frames": n, "fps": 20, "images": "seq/images"}}}))
+    return split
+
+
+def test_method_specs_are_parsed_and_bad_ones_refused():
+    assert gate_real.Method.parse("unsharp:2:1.5").args == (2.0, 1.5)
+    assert gate_real.Method.parse("lines:pidinet-tiny-l:2:2.5:0.99").args == ("pidinet-tiny-l", 2, 2.5, 0.99)
+    for bad in ("unsharp:2", "warp:1:2", "lines:m:x:1:1", "eeye:1"):
+        with pytest.raises(ValueError):
+            gate_real.Method.parse(bad)
+
+
+def test_matching_finds_a_shifted_picture_and_not_an_unrelated_one():
+    big = _scene(320, 240, seed=1)
+    a = cv2.cvtColor(big[:240, :320], cv2.COLOR_GRAY2BGR)
+    b = cv2.cvtColor(big[8:248, 12:332], cv2.COLOR_GRAY2BGR)
+    other = cv2.cvtColor(_scene(320, 240, seed=7)[:240, :320], cv2.COLOR_GRAY2BGR)
+    orb = cv2.ORB_create(nfeatures=500)
+    fa, fb, fo = (gate_real.features(orb, x) for x in (a, b, other))
+    matches, inliers = gate_real.match(fa, fb)
+    assert inliers >= 30 and inliers <= matches
+    assert gate_real.match(fa, fo)[1] < inliers / 3
+
+
+def test_sharpness_rises_with_unsharp_masking():
+    img = cv2.cvtColor(_scene()[:120, :160], cv2.COLOR_GRAY2BGR)
+    from image_enhance_vectors import redraw
+    assert gate_real.sharpness(redraw.unsharp(img, 2.0, 1.0))[0] > gate_real.sharpness(img)[0]
+
+
+def test_held_out_sequences_are_refused(tmp_path, capsys):
+    split = _write_sequence(tmp_path)
+    code = cli.main(["gate-real", "--pieces", f"{split}:02:0", "--frames", "24", "--methods", "unsharp:2:1",
+                     "--out", str(tmp_path / "out")])
+    assert code == 2 and "not a development sequence" in capsys.readouterr().err
+    assert not (tmp_path / "out.tmp").exists()
+
+
+@needs_ee_vis
+def test_gate_real_writes_rows_and_ratios(tmp_path):
+    split = _write_sequence(tmp_path)
+    out = tmp_path / "out"
+    code = cli.main(["gate-real", "--pieces", f"{split}:01:0", "--frames", "24", "--samples", "--methods",
+                     "unsharp:2:1.5", "cannywarp:1:20:1.5:0.99", "--out", str(out)])
+    assert code == 0 and (out / "DONE").exists()
+    with open(out / "pieces" / "split_01_0_24.csv", newline="") as f:
+        rows = list(csv.DictReader(f))
+    assert len(rows) == 3 * 24 and {r["method"] for r in rows} == {"eeye", "unsharp:2:1.5", "cannywarp:1:20:1.5:0.99"}
+    eeye = [r for r in rows if r["method"] == "eeye"]
+    assert all(float(r["changed"]) == 0 for r in eeye)
+    assert sum(r["warp_err"] != "" for r in eeye) == 23             # every pair of consecutive frames
+    assert eeye[0]["inliers_1"] != "" and eeye[0]["inliers_20"] != "" and eeye[1]["inliers_1"] == ""
+    assert any(r["edge_px"] not in ("", "0") for r in rows if r["method"].startswith("cannywarp"))
+    with open(out / "summary.csv", newline="") as f:
+        summary = {r["method"]: r for r in csv.DictReader(f)}
+    assert float(summary["eeye"]["sharp_mean_vs_eeye"]) == 1.0
+    assert float(summary["unsharp:2:1.5"]["sharp_mean_vs_eeye"]) > 1.1
+    assert float(summary["cannywarp:1:20:1.5:0.99"]["changed"]) > 0
+    assert len(list((out / "samples").glob("*.png"))) == 3
+    prov = json.loads((out / "provenance.json").read_text())
+    assert prov["parameters"]["methods"][0] == "eeye" and prov["n_rows"] == 72
+
+
+@needs_ee_vis
+def test_an_interrupted_run_is_taken_up_again_and_keeps_finished_pieces(tmp_path, monkeypatch, capsys):
+    split = _write_sequence(tmp_path, n=50)
+    out = tmp_path / "out"
+    argv = ["gate-real", "--pieces", f"{split}:01:0", f"{split}:01:24", "--frames", "24", "--methods",
+            "unsharp:2:1.5", "--out", str(out)]
+    real, calls = gate_real.run_piece, []
+
+    def failing(*a, **k):
+        calls.append(1)
+        if len(calls) == 2:
+            raise RuntimeError("killed")
+        return real(*a, **k)
+
+    monkeypatch.setattr(gate_real, "run_piece", failing)
+    with pytest.raises(RuntimeError):
+        cli.main(argv)
+    first = out.with_name("out.tmp") / "pieces" / "split_01_0_24.csv"
+    assert first.exists() and not out.exists()
+    stamp = first.stat().st_mtime_ns
+    monkeypatch.setattr(gate_real, "run_piece", real)
+    capsys.readouterr()
+    assert cli.main(argv) == 0
+    assert "already there, skipped" in capsys.readouterr().out
+    assert (out / "pieces" / "split_01_0_24.csv").stat().st_mtime_ns == stamp
+    assert (out / "pieces" / "split_01_24_24.csv").exists() and (out / "DONE").exists()
+    # other arguments do not take an unfinished run up
+    out2 = tmp_path / "out2"
+    monkeypatch.setattr(gate_real, "run_piece", failing)
+    calls.clear()
+    calls.append(1)
+    with pytest.raises(RuntimeError):
+        cli.main(argv[:-1] + [str(out2)])
+    assert cli.main(argv[:-3] + ["unsharp:2:0.5", "--out", str(out2)]) == 2

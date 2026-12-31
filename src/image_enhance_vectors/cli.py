@@ -7,6 +7,7 @@
   image-enhance-vectors score-refine ...  arm E on a synthetic set: vectorize and refine (score_refine.py)
   image-enhance-vectors time-stages ...   wall time of each stage of arm E, one setting per scale (timing.py)
   image-enhance-vectors time-track ...    wall time of each stage of the tracked arm over clips (timing.py)
+  image-enhance-vectors gate-real ...     ways of sharpening compared on real dev video (gate_real.py)
 
 Every command writes into OUT.tmp, with provenance.json and a run.log to tail -f, and renames it to OUT with a DONE
 file at the end. It exits nonzero if it produced nothing.
@@ -16,6 +17,8 @@ from __future__ import annotations
 import argparse
 import csv
 import functools
+import hashlib
+import json
 import multiprocessing
 import os
 import sys
@@ -25,7 +28,7 @@ from pathlib import Path
 
 import cv2
 
-from . import correct, detect, refine, runinfo, score, score_refine, score_video, synth, synth_video, timing, track
+from . import correct, detect, gate_real, redraw, refine, runinfo, score, score_refine, score_video, synth, synth_video, timing, track
 from .frames import sha256_file
 
 
@@ -377,6 +380,110 @@ def cmd_time_track(args: argparse.Namespace, argv: list[str]) -> int:
     return 0
 
 
+def _real_piece(text: str) -> tuple[Path, str, int]:
+    split, seq, start = text.rsplit(":", 2)
+    return Path(split), seq, int(start)
+
+
+def cmd_gate_real(args: argparse.Namespace, argv: list[str]) -> int:
+    try:
+        methods = [gate_real.Method.parse(m) for m in args.methods]
+    except ValueError as e:
+        print(e, file=sys.stderr)
+        return 2
+    if "eeye" not in args.methods:
+        methods.insert(0, gate_real.Method.parse("eeye"))
+    pieces, inputs = [], []
+    for split, seq, start in args.pieces:
+        rec = json.loads(split.read_text())
+        info = rec["sequences"].get(seq)
+        if info is None or info["split"] != "dev":
+            print(f"{split}: sequence {seq} is not a development sequence; held-out data is not opened before the "
+                  "freeze", file=sys.stderr)
+            return 2
+        if start < 0 or args.frames < max(gate_real.GAPS) + 2 or start + args.frames > info["frames"]:
+            print(f"{split}:{seq}: frames {start} to {start + args.frames} do not fit ({info['frames']} frames, at "
+                  f"least {max(gate_real.GAPS) + 2} needed)", file=sys.stderr)
+            return 2
+        images = Path(rec["local_root"]).expanduser() / info["images"]
+        pieces.append({"name": f"{split.stem}_{seq}_{start}_{args.frames}", "split": str(split), "sequence": seq,
+                       "start": start, "frames": args.frames, "fps": info["fps"], "images": str(images)})
+        inputs.append({"path": str(split), "sha256": sha256_file(split)})
+    lp = redraw.LineParams()
+    params = {"pieces": pieces, "methods": [m.spec for m in methods], "ema": args.ema, "samples": args.samples,
+              "line_params": lp.__dict__, "gaps": list(gate_real.GAPS), "match_every": gate_real.MATCH_EVERY,
+              "orb_features": gate_real.ORB_FEATURES, "ratio": gate_real.RATIO, "ransac_px": gate_real.RANSAC_PX,
+              "models": str(args.models), "opencv_threads": 1}
+    try:
+        tmp, resumed = runinfo.start_or_resume(args.out, params)
+    except FileExistsError as e:
+        print(e, file=sys.stderr)
+        return 2
+    for m in methods:
+        if m.kind == "lines":
+            for pc in pieces:
+                first = cv2.imread(str(Path(pc["images"]) / f"frame{pc['start']:06d}.png"))
+                if first is None:
+                    print(f"cannot read the first frame of {pc['name']}", file=sys.stderr)
+                    return 2
+                try:
+                    path = detect.model_path(m.args[0], first.shape[1], first.shape[0], m.args[1], args.models)
+                except FileNotFoundError as e:
+                    print(e, file=sys.stderr)
+                    return 2
+                inputs.append({"path": str(path), "sha256": sha256_file(path)})
+    inputs.append({"path": str(correct.DEFAULT_EE_VIS), "sha256": sha256_file(correct.DEFAULT_EE_VIS)})
+    prov = runinfo.provenance(argv, params, inputs)
+    if resumed:
+        prov["resumed_from"] = json.loads((tmp / "provenance.json").read_text()).get("started")
+    runinfo.write_provenance(tmp, prov)
+    log = runinfo.Log(tmp / "run.log")
+    (tmp / "pieces").mkdir(exist_ok=True)
+    if args.samples:
+        (tmp / "samples").mkdir(exist_ok=True)
+    log(f"gate-real: {len(pieces)} pieces of {args.frames} frames, {len(methods)} methods, into {tmp}"
+        + (" (taken up again: finished pieces are kept)" if resumed else ""))
+    t0 = time.monotonic()
+    done = 0
+    hashes = {}
+    for i, pc in enumerate(pieces, 1):
+        target = tmp / "pieces" / f"{pc['name']}.csv"
+        if target.exists():
+            log(f"piece {i}/{len(pieces)} {pc['name']}: already there, skipped")
+            continue
+        raw = gate_real.read_frames(Path(pc["images"]), pc["start"], pc["frames"])
+        digest = hashlib.sha256()
+        for fr in raw:
+            digest.update(fr.tobytes())
+        hashes[pc["name"]] = digest.hexdigest()
+        rows = gate_real.run_piece(raw, pc["fps"], methods, args.models, args.ema, lp,
+                                   tmp / "samples" if args.samples else None, pc["name"])
+        rows = [{"piece": pc["name"], **r} for r in rows]
+        part = target.with_suffix(".csv.part")
+        score.write_csv(part, rows)
+        part.rename(target)
+        done += 1
+        elapsed = time.monotonic() - t0
+        left = sum(not (tmp / "pieces" / f"{q['name']}.csv").exists() for q in pieces)
+        log(f"piece {i}/{len(pieces)} {pc['name']}: {len(rows)} rows; elapsed {runinfo.fmt_s(elapsed)}, "
+            f"ETA {runinfo.fmt_s(elapsed / done * left)}")
+    rows = []
+    for pc in pieces:
+        with open(tmp / "pieces" / f"{pc['name']}.csv", newline="") as f:
+            rows += list(csv.DictReader(f))
+    summary = gate_real.summarize(rows)
+    if not rows or not summary:
+        log("gate-real: nothing produced")
+        return 1
+    score.write_csv(tmp / "summary.csv", summary)
+    (tmp / "summary.md").write_text(gate_real.markdown(summary))
+    log("ratios to eeye:\n" + gate_real.markdown(summary))
+    prov["n_rows"] = len(rows)
+    prov["frames_sha256_this_run"] = hashes
+    runinfo.finish(tmp, args.out, prov, log)
+    return 0
+
+
 def cmd_time_stages(args: argparse.Namespace, argv: list[str]) -> int:
     try:
         names = score.list_scenes(args.set)
@@ -628,8 +735,23 @@ def main(argv: list[str] | None = None) -> int:
     tt.add_argument("--clips", type=int, default=2, help="time only the first N clips (0: all)")
     tt.add_argument("--frames", type=int, default=60, help="the first N frames of each clip (0: all)")
 
+    gr = sub.add_parser("gate-real", help="ways of sharpening compared on stretches of real dev video; a rerun "
+                                          "with the same arguments takes an unfinished run up again")
+    gr.add_argument("--pieces", type=_real_piece, nargs="+", required=True, metavar="SPLIT.json:SEQ:START",
+                    help="stretches: a split record, a development sequence in it, the first frame")
+    gr.add_argument("--frames", type=int, default=300, help="frames per stretch")
+    gr.add_argument("--methods", nargs="+", required=True,
+                    help="unsharp:SIGMA:AMOUNT, cannywarp:CSIGMA:LOW:SIGMA:STRENGTH, lines:MODEL:S:SIGMA:STRENGTH "
+                         "(eeye alone is always included)")
+    gr.add_argument("--ema", type=float, default=0.5, help="weight of the past in the network's averaged map")
+    gr.add_argument("--models", type=Path, default=detect.MODELS_DIR)
+    gr.add_argument("--samples", action="store_true", help="also save each method's middle frame of each stretch")
+    gr.add_argument("--out", type=Path, required=True, help="output folder (new or empty)")
+
     args = ap.parse_args(argv)
     full_argv = ["image-enhance-vectors", *argv]
+    if args.cmd == "gate-real":
+        return cmd_gate_real(args, full_argv)
     if args.cmd == "time-track":
         return cmd_time_track(args, full_argv)
     if args.cmd == "synth":
