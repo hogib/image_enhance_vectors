@@ -10,6 +10,7 @@ On a stretch of real video every method takes the eeye-corrected frames and retu
   steady:MODEL:S:K:SIGMA:STRENGTH         grid warp toward lines held through the video (steady.py): the network
                                           at 1/S runs every K frames, lines are tracked in between, each point
                                           pulls by how high a step is measured under it, lines fade in and out
+  (lines and steady take a last field :hysteresis, :single or :dynamic, the line finder; hysteresis if left out)
 
 and is measured, per frame, by
   sharp_mean, sharp_p99   gradient magnitude of the output (mean and 99th percentile): how much sharper it is;
@@ -35,7 +36,7 @@ from __future__ import annotations
 
 import time
 from collections import deque
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 import cv2
@@ -44,6 +45,7 @@ import numpy as np
 from . import correct, detect, redraw, steady, warp_error
 
 GAPS = (1, 5, 20)
+FINDERS = ("hysteresis", "single", "dynamic")
 MATCH_EVERY = 5      # matching is measured from every fifth frame
 ORB_FEATURES = 1000
 RATIO = 0.75
@@ -71,10 +73,14 @@ class Method:
                 return Method(spec, kind, tuple(float(x) for x in rest))
             if kind == "cannywarp" and len(rest) == 4:
                 return Method(spec, kind, tuple(float(x) for x in rest))
+            finder = "hysteresis"
+            if kind in ("lines", "steady") and rest and rest[-1] in FINDERS:
+                finder, rest = rest[-1], rest[:-1]
             if kind == "lines" and len(rest) == 4:
-                return Method(spec, kind, (rest[0], int(rest[1]), float(rest[2]), float(rest[3])))
+                return Method(spec, kind, (rest[0], int(rest[1]), float(rest[2]), float(rest[3]), finder))
             if kind == "steady" and len(rest) == 5 and int(rest[2]) >= 1:
-                return Method(spec, kind, (rest[0], int(rest[1]), int(rest[2]), float(rest[3]), float(rest[4])))
+                return Method(spec, kind, (rest[0], int(rest[1]), int(rest[2]), float(rest[3]), float(rest[4]),
+                                           finder))
         except ValueError:
             pass
         raise ValueError(f"cannot read method '{spec}' (see gate_real.py for the forms)")
@@ -110,6 +116,8 @@ class Runner:
         self.t = -1
         self.info: dict = {}
         self.steady = steady.Steady() if m.kind == "steady" else None
+        if m.kind in ("lines", "steady"):
+            self.lp = replace(lp, finder=m.args[-1])
 
     def __call__(self, frame: np.ndarray) -> np.ndarray:
         k, a = self.m.kind, self.m.args

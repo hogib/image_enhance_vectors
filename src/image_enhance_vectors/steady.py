@@ -14,13 +14,15 @@ Each tracked line is a chain of points about `spacing` pixels apart. Every frame
                step is a small part of the profile's whole range (a streak or ridge: both sides alike) or is a
                slow ramp (wider than `w_sharp` pixels); a line lying along an older one is dropped;
   3. detect    on detector frames, lines fitted to the network's probability (redraw.lines_from_probability): a
-               tracked line is supported if enough of it lies near a detected one; the stretches of detected lines
-               that no tracked line covers become new tracked lines;
-  4. fade      a line's `gain` rises by 1 / ramp per frame while it is supported and falls by as much while it is
-               not (between detector frames support is the measured step alone); a line is dropped when its gain
-               has fallen to 0, or when too little of it is left inside the picture.
-The redraw's strength at a point is gain * weight, so a line fades in and out over `ramp` frames and never pops,
-and where no step is measured nothing is pulled. Bridges are not tracked: the redraw uses measured lines only.
+               tracked point is supported if enough of its neighbourhood along the line lies near a detected line;
+               the stretches of detected lines that no tracked line covers join the end of a tracked line they
+               continue, or become new tracked lines;
+  4. fade      each point's `gain` rises by 1 / ramp per frame while it is supported and falls by as much while it
+               is not (between detector frames support is the measured step alone); ends whose gain has fallen to
+               0 are cut, and a line is dropped when nothing of it is left or too little is inside the picture.
+The redraw's strength at a point is gain * weight, so lines fade in and out over `ramp` frames and never pop, and
+where no step is measured nothing is pulled. The weight follows the measured one over a few frames, so the pull
+does not change abruptly between frames. Bridges are not tracked: the redraw uses measured lines only.
 
 Position convention: (x, y) with pixel (i, j) centred at (j + 0.5, i + 0.5).
 """
@@ -44,11 +46,16 @@ class SteadyParams:
     h_full: float = 16.0     # and at which it reaches 1
     smooth: float = 0.6      # smoothing spline: rms distance allowed, pixels
     near: float = 3.0        # "the same edge": within this many pixels
-    support: float = 0.6     # share of a line near a detected line for it to count as supported
+    support: float = 0.6     # a point is supported if this share of its neighbourhood along the line is near a
+                             # detected line
+    support_points: int = 15 # that neighbourhood, in points
+    weight_frames: float = 3.0   # the weight moves 1 / this of the way to the measured one each frame
+    join_angle: float = 45.0 # a new stretch joins a line's end if it continues it within this many degrees
     double: float = 0.7      # a line with this share of its points along an older line is dropped
     w_sharp: float = 6.0     # a step this wide or narrower (height over steepest slope, pixels) has full weight
     w_ramp: float = 10.0     # and one this wide has none: a slow ramp of brightness is not an edge
-    weight_support: float = 0.15  # between detector frames: mean weight at or above this is support
+    weight_support: float = 0.15  # between detector frames: weight (averaged over the neighbourhood) at or above
+                                  # this is support
     ramp: int = 5            # frames for a line to fade in or out
     min_points: int = 5      # shortest line kept or born
     features: int = 300      # corners followed for the motion
@@ -57,10 +64,11 @@ class SteadyParams:
 @dataclass
 class Track:
     xy: np.ndarray                 # (N, 2)
-    weight: np.ndarray             # (N,) in 0..1
-    gain: float = 0.0
+    weight: np.ndarray             # (N,) in 0..1: how much of a step is under each point (followed slowly)
+    gain: np.ndarray               # (N,) in 0..1: each point's fade
     age: int = 0
     ident: int = 0
+    sup: np.ndarray | None = None  # within a step: which points are supported
 
 
 def resample(line: np.ndarray, spacing: float) -> np.ndarray:
@@ -171,13 +179,48 @@ class Steady:
                 keep.append(k)
         return [tracks[k] for k in sorted(keep)]
 
-    def _birth(self, line: np.ndarray, gray: np.ndarray) -> None:
+    def _new_points(self, line: np.ndarray, gray: np.ndarray) -> tuple[np.ndarray, np.ndarray] | None:
         xy = resample(line, self.sp.spacing)
-        if len(xy) < self.sp.min_points:
-            return
-        _, weight = measure(gray, xy, self.sp)
-        self.tracks.append(Track(xy, weight, 0.0, 0, self.next_id))
-        self.next_id += 1
+        if len(xy) < 2:
+            return None
+        return xy, measure(gray, xy, self.sp)[1]
+
+    def _attach(self, xy: np.ndarray, weight: np.ndarray) -> bool:
+        """Joins new points to the end of a tracked line they continue; False if there is none."""
+        sp = self.sp
+        reach = sp.near + 2 * sp.spacing
+        cosmin = np.cos(np.deg2rad(sp.join_angle))
+        best = None
+        for tr in self.tracks:
+            if len(tr.xy) < 3:
+                continue
+            for at_end in (False, True):                     # the track's first point, its last point
+                tip = tr.xy[-1] if at_end else tr.xy[0]
+                out = tip - (tr.xy[-3] if at_end else tr.xy[2])          # pointing out of the track
+                out = out / (np.hypot(*out) + 1e-9)
+                for flip in (False, True):                   # the new stretch starts or ends at the tip
+                    q = xy[::-1] if flip else xy
+                    gap = float(np.hypot(*(q[0] - tip)))
+                    if gap > reach:
+                        continue
+                    along = q[min(2, len(q) - 1)] - q[0]
+                    along = along / (np.hypot(*along) + 1e-9)
+                    if out @ along < cosmin:
+                        continue
+                    if best is None or gap < best[0]:
+                        best = (gap, tr, at_end, flip)
+        if best is None:
+            return False
+        _, tr, at_end, flip = best
+        q, qw = (xy[::-1], weight[::-1]) if flip else (xy, weight)
+        zero, yes = np.zeros(len(q)), np.ones(len(q), bool)   # new points: no strength yet, supported (just seen)
+        if at_end:
+            tr.xy, tr.weight = np.vstack([tr.xy, q]), np.concatenate([tr.weight, qw])
+            tr.gain, tr.sup = np.concatenate([tr.gain, zero]), np.concatenate([tr.sup, yes])
+        else:
+            tr.xy, tr.weight = np.vstack([q[::-1], tr.xy]), np.concatenate([qw[::-1], tr.weight])
+            tr.gain, tr.sup = np.concatenate([zero, tr.gain]), np.concatenate([yes, tr.sup])
+        return True
 
     def step(self, frame_gray: np.ndarray, detected: list[np.ndarray] | None) -> list[Track]:
         """`frame_gray`: uint8 picture; `detected`: this frame's fitted lines, or None when the detector did not run."""
@@ -191,38 +234,60 @@ class Steady:
             if inside.sum() < sp.min_points:
                 continue
             first, last = np.argmax(inside), len(inside) - np.argmax(inside[::-1])
-            tr.xy = tr.xy[first:last]            # what left the picture at either end is cut
-            offset, weight = measure(gray, tr.xy, sp)
+            tr.xy, tr.weight, tr.gain = tr.xy[first:last], tr.weight[first:last], tr.gain[first:last]
+            offset, _ = measure(gray, tr.xy, sp)
             # points move only across the line, by the measured offset (smoothed along the line, zero where no
             # step is measured). The line is not fitted again: smoothing a curve every frame shrinks and rounds it
             # until it leaves its edge (seen 2026-12-31: ghost copies of an outline).
             tr.xy = tr.xy + normals(tr.xy) * (sp.pull * offset)[:, None]
-            _, tr.weight = measure(gray, tr.xy, sp)
+            _, measured = measure(gray, tr.xy, sp)
+            # the weight follows the measured one slowly: a pull that changes from frame to frame changes the
+            # picture around the edge from frame to frame, and feature points live there (2027-01-01)
+            tr.weight = tr.weight + (measured - tr.weight) / sp.weight_frames
             kept.append(tr)
         self.tracks = self._without_doubles(kept, w, h)
-        born = 0
+        born = joined = 0
+        size = lambda tr: min(sp.support_points, len(tr.xy))
         if detected is not None:
             near_detected = _near_map(detected, w, h)
-            supported = [float((_at(near_detected, tr.xy) <= sp.near).mean()) >= sp.support for tr in self.tracks]
+            for tr in self.tracks:
+                tr.sup = uniform_filter1d((_at(near_detected, tr.xy) <= sp.near).astype(np.float64), size(tr),
+                                          mode="nearest") >= sp.support
             near_tracked = _near_map([tr.xy for tr in self.tracks], w, h)
-            before = len(self.tracks)
+            fresh = []
             for line in detected:
                 pts = resample(line, 1.0)
                 free = _at(near_tracked, pts) > sp.near
                 edges = np.flatnonzero(np.diff(np.concatenate([[0], free.astype(np.int8), [0]])))
                 for a, b in zip(edges[::2], edges[1::2]):
-                    self._birth(pts[a:b], gray)
-            born = len(self.tracks) - before
-            supported += [True] * born
+                    new = self._new_points(pts[a:b], gray)
+                    if new is not None:
+                        fresh.append(new)
+            for xy, weight in fresh:
+                if self._attach(xy, weight):
+                    joined += 1
+                elif len(xy) >= sp.min_points:
+                    self.tracks.append(Track(xy, weight, np.zeros(len(xy)), 0, self.next_id, np.ones(len(xy), bool)))
+                    self.next_id += 1
+                    born += 1
         else:
-            supported = [float(tr.weight.mean()) >= sp.weight_support for tr in self.tracks]
+            for tr in self.tracks:
+                tr.sup = uniform_filter1d(tr.weight.astype(np.float64), size(tr), mode="nearest") >= sp.weight_support
         kept = []
-        for tr, ok in zip(self.tracks, supported):
-            tr.gain = float(np.clip(tr.gain + (1 if ok else -1) / sp.ramp, 0, 1))
+        for tr in self.tracks:
+            ok = tr.sup
+            # whole steps of 1 / ramp, so that a fade ends at exactly 0
+            tr.gain = np.clip(np.round(tr.gain * sp.ramp) + np.where(ok, 1, -1), 0, sp.ramp) / sp.ramp
             tr.age += 1
-            if tr.gain > 0 or (ok and tr.age <= 1):
+            alive = tr.gain > 0
+            if not alive.any():
+                continue
+            first, last = np.argmax(alive), len(alive) - np.argmax(alive[::-1])     # faded ends are cut
+            tr.xy, tr.weight, tr.gain = tr.xy[first:last], tr.weight[first:last], tr.gain[first:last]
+            tr.sup = None
+            if len(tr.xy) >= sp.min_points:
                 kept.append(tr)
-        self.stats.update(lines=len(kept), born=born, dropped=len(self.tracks) - len(kept),
+        self.stats.update(lines=len(kept), born=born, joined=joined, dropped=len(self.tracks) - len(kept),
                           points=int(sum(len(tr.xy) for tr in kept)))
         self.tracks = kept
         self.prev = frame_gray

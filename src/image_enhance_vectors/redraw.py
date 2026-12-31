@@ -97,6 +97,13 @@ class LineParams:
     gap: float = 16.0        # longest bridge, full-resolution pixels
     angle: float = 35.0      # each end's direction and the bridge may differ by this many degrees
     bridge_p: float = 0.05   # least probability anywhere along a bridge, its two ends aside
+    finder: str = "hysteresis"   # which crest pixels become lines: "hysteresis" (high and low, above), "single"
+                             # (one threshold), "dynamic" (one threshold per frame: a multiple of the mean crest
+                             # probability, after AddCanny's replacement for hysteresis, Antón-Canalís et al. 2006,
+                             # read in full 2026-12-31: a line then does not hang on single pixels above `high`)
+    single: float = 0.15     # the threshold of "single"
+    dynamic: float = 1.0     # "dynamic": times the mean probability of the crest pixels above `floor`
+    floor: float = 0.03      # crest pixels below this are never lines
     border: float = 6.0      # the probability this close to the picture's border is ignored, full-resolution
                              # pixels: the networks mark the frame itself as an edge
 
@@ -161,14 +168,23 @@ def lines_from_probability(p: np.ndarray, s: int = 1, lp: LineParams = LineParam
     if b > 0:
         p = p.copy()
         p[:b], p[-b:], p[:, :b], p[:, -b:] = 0, 0, 0, 0
-    weak = detect.ridge(p, lp.low) > 0
-    strong = weak & (p >= lp.high)
-    n, lab = cv2.connectedComponents(weak.astype(np.uint8), connectivity=8)
-    keep = np.zeros(n, bool)
-    keep[np.unique(lab[strong])] = True
-    keep[0] = False
+    if lp.finder == "hysteresis":
+        weak = detect.ridge(p, lp.low) > 0
+        strong = weak & (p >= lp.high)
+        n, lab = cv2.connectedComponents(weak.astype(np.uint8), connectivity=8)
+        keep = np.zeros(n, bool)
+        keep[np.unique(lab[strong])] = True
+        keep[0] = False
+        mask = keep[lab]
+    elif lp.finder == "single":
+        mask = detect.ridge(p, lp.single) > 0
+    elif lp.finder == "dynamic":
+        crest = detect.ridge(p, lp.floor) > 0
+        mask = crest & (p >= lp.dynamic * float(p[crest].mean())) if crest.any() else crest
+    else:
+        raise ValueError(f"unknown line finder '{lp.finder}'")
     lines = []
-    for c in vectorize.trace_chains(keep[lab], min_pixels=lp.min_pixels):
+    for c in vectorize.trace_chains(mask, min_pixels=lp.min_pixels):
         centres = c.astype(np.float64)
         w = np.clip(_sample(p, centres), 0.05, 1.0) / 0.5
         lines.append(fit_chain(centres, w, lp.smooth) * s)

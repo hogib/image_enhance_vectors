@@ -47,22 +47,26 @@ def test_a_line_fades_in_follows_the_picture_without_the_detector_and_fades_out(
     st = steady.Steady()
     w, h = 160, 120
     tracks = st.step(_scene(0.0), [_vline(80.0)])
-    assert len(tracks) == 1 and abs(tracks[0].gain - 1 / 5) < 1e-9
+    assert len(tracks) == 1 and np.allclose(tracks[0].gain, 1 / 5)
     gains = []
     for t in range(1, 9):                                # the picture moves 1.5 px a frame; no detector after frame 0
         tracks = st.step(_scene(1.5 * t), None)
         assert len(tracks) == 1 and tracks[0].ident == 0
-        gains.append(round(tracks[0].gain, 6))
+        gains.append(round(float(tracks[0].gain.mean()), 6))
         assert abs(tracks[0].xy[:, 0].mean() - (80 + 1.5 * t)) < 1.0
     assert gains[:4] == sorted(gains[:4]) and gains[3] == 1.0 and gains[-1] == 1.0
     full = st.canvas(w, h).max()
     assert full > 200
     # the step disappears from the picture: the line fades over the ramp, it does not pop
     seen = []
-    for t in range(9, 17):
+    for t in range(9, 25):
         tracks = st.step(_scene(1.5 * 8, step=False), None)
-        seen.append(round(tracks[0].gain, 6) if tracks else 0.0)
-    assert seen[0] == 0.8 and seen[1] == 0.6 and seen[4] == 0.0 and not st.tracks
+        seen.append(round(float(tracks[0].gain.max()), 6) if tracks else 0.0)
+    # the weight follows the vanished step down over a few frames, then the line fades by 1 / 5 a frame
+    drops = -np.diff(seen)
+    assert seen[0] == 1.0 and seen[-1] == 0.0 and not st.tracks
+    # (a last short remnant, its weight near 0 by then, may go in one step)
+    assert np.all(drops >= 0) and drops.max() <= 0.4 + 1e-9
 
 
 def test_a_detected_line_already_tracked_is_not_born_twice_and_a_new_one_is():
@@ -77,8 +81,8 @@ def test_a_tracked_line_the_detector_no_longer_sees_fades_even_if_a_step_is_ther
     st = steady.Steady()
     for _ in range(5):
         st.step(_scene(0.0), [_vline(80.0)])
-    assert st.tracks[0].gain == 1.0
-    gains = [round(st.step(_scene(0.0), [])[0].gain, 6) for _ in range(4)]
+    assert np.all(st.tracks[0].gain == 1.0)
+    gains = [round(float(st.step(_scene(0.0), [])[0].gain.max()), 6) for _ in range(4)]
     assert gains == [0.8, 0.6, 0.4, 0.2]
 
 
@@ -125,7 +129,47 @@ def test_two_tracks_of_one_edge_become_one():
     st = steady.Steady()
     img = _disc()
     st.step(img, [_circle(30.0)])
-    st.tracks.append(steady.Track(steady.resample(_circle(31.5), 2.0), np.ones(95), 1.0, 0, 99))
-    st.tracks[1].weight = np.ones(len(st.tracks[1].xy))
+    xy = steady.resample(_circle(31.5), 2.0)
+    st.tracks.append(steady.Track(xy, np.ones(len(xy)), np.ones(len(xy)), 0, 99))
     st.step(img, None)
     assert [tr.ident for tr in st.tracks] == [0]
+
+
+def test_a_newly_detected_stretch_joins_the_line_it_continues_and_fades_in():
+    st = steady.Steady()
+    img = _scene(0.0)
+    upper = np.array([[80.0, y] for y in np.arange(6.0, 60.0, 1.0)])
+    for _ in range(5):
+        st.step(img, [upper])
+    assert len(st.tracks) == 1 and np.all(st.tracks[0].gain == 1.0)
+    n_before = len(st.tracks[0].xy)
+    st.step(img, [_vline(80.0)])                           # the detector now sees the whole edge
+    assert len(st.tracks) == 1 and st.stats["joined"] == 1 and st.stats["born"] == 0
+    tr = st.tracks[0]
+    assert len(tr.xy) > n_before + 15
+    order = np.argsort(tr.xy[:, 1])
+    assert np.all(tr.gain[order][:n_before - 2] == 1.0)    # the old part keeps its strength
+    assert np.allclose(tr.gain[order][-10:], 0.2)          # the new part starts its fade
+    assert np.abs(np.diff(tr.xy[order], axis=0)).max() < 4 # one chain, no jump at the join
+
+
+def test_part_of_a_line_can_fade_while_the_rest_stays():
+    st = steady.Steady()
+    img = _scene(0.0)
+    for _ in range(5):
+        st.step(img, [_vline(80.0)])
+    upper = np.array([[80.0, y] for y in np.arange(6.0, 60.0, 1.0)])
+    for _ in range(5):
+        st.step(img, [upper])                              # the lower half is no longer detected
+    assert len(st.tracks) == 1
+    tr = st.tracks[0]
+    assert tr.xy[:, 1].max() < 80 and np.all(tr.gain[tr.xy[:, 1] < 40] == 1.0)
+
+
+def test_the_weight_follows_the_measurement_slowly():
+    st = steady.Steady()
+    st.step(_scene(0.0), [_vline(80.0)])
+    w0 = st.tracks[0].weight.mean()
+    st.step(_scene(0.0, step=False), None)                 # the step is gone at once
+    w1 = st.tracks[0].weight.mean()
+    assert w0 > 0.8 and 0.5 < w1 < w0                      # one frame takes a third of the way down

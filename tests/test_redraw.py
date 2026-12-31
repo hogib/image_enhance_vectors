@@ -109,3 +109,19 @@ def test_the_picture_border_is_not_a_line():
     assert len(lines.lines) == 1
     xy = lines.lines[0]
     assert xy[:, 1].min() > 20 and xy[:, 0].max() < 96 - 5
+
+
+def test_the_three_line_finders():
+    from dataclasses import replace
+    p = _ridge_map()
+    p[:, 48:] *= 0.25                       # the right half of the ridge peaks at 0.2: below `high`, above `low`
+    lp = redraw.LineParams()
+    reach = lambda lines: max((l[:, 0].max() for l in lines.lines), default=0)
+    assert reach(redraw.lines_from_probability(p, 1, lp)) > 85                              # carried by the strong half
+    assert reach(redraw.lines_from_probability(p[:, 48:], 1, lp)) == 0                      # alone, it is no line
+    assert reach(redraw.lines_from_probability(p[:, 48:], 1, replace(lp, finder="single"))) > 35
+    dyn = redraw.lines_from_probability(p, 1, replace(lp, finder="dynamic"))
+    assert 30 < reach(dyn) < 55             # the mean crest lies between the halves: only the strong half
+    import pytest
+    with pytest.raises(ValueError):
+        redraw.lines_from_probability(p, 1, replace(lp, finder="other"))
