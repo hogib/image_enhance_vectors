@@ -7,6 +7,9 @@ On a stretch of real video every method takes the eeye-corrected frames and retu
   cannywarp:CSIGMA:LOW:SIGMA:STRENGTH     grid warp toward raw Canny pixels of each frame (redraw.py; the baseline)
   lines:MODEL:S:SIGMA:STRENGTH            grid warp toward lines fitted to a network's edge probability at 1/S,
                                           the probability averaged over time (EMA) before the lines are fitted
+  steady:MODEL:S:K:SIGMA:STRENGTH         grid warp toward lines held through the video (steady.py): the network
+                                          at 1/S runs every K frames, lines are tracked in between, each point
+                                          pulls by how high a step is measured under it, lines fade in and out
 
 and is measured, per frame, by
   sharp_mean, sharp_p99   gradient magnitude of the output (mean and 99th percentile): how much sharper it is;
@@ -37,7 +40,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-from . import correct, detect, redraw, warp_error
+from . import correct, detect, redraw, steady, warp_error
 
 GAPS = (1, 5, 20)
 MATCH_EVERY = 5      # matching is measured from every fifth frame
@@ -68,6 +71,8 @@ class Method:
                 return Method(spec, kind, tuple(float(x) for x in rest))
             if kind == "lines" and len(rest) == 4:
                 return Method(spec, kind, (rest[0], int(rest[1]), float(rest[2]), float(rest[3])))
+            if kind == "steady" and len(rest) == 5 and int(rest[2]) >= 1:
+                return Method(spec, kind, (rest[0], int(rest[1]), int(rest[2]), float(rest[3]), float(rest[4])))
         except ValueError:
             pass
         raise ValueError(f"cannot read method '{spec}' (see gate_real.py for the forms)")
@@ -102,6 +107,7 @@ class Runner:
         self.probs = probs
         self.t = -1
         self.info: dict = {}
+        self.steady = steady.Steady() if m.kind == "steady" else None
 
     def __call__(self, frame: np.ndarray) -> np.ndarray:
         k, a = self.m.kind, self.m.args
@@ -114,6 +120,13 @@ class Runner:
             edges = detect.Canny(1, a[0], a[1])(cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY))
             self.info = {"edge_px": int((edges > 0).sum())}
             return redraw.warp_to_edges(frame, redraw.mask_canvas(edges), a[2], a[3])
+        if k == "steady":
+            detected = None
+            if self.t % a[2] == 0:
+                detected = redraw.lines_from_probability(self.probs.get(a[0], a[1], frame, self.t), a[1], self.lp).lines
+            self.steady.step(cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY), detected)
+            self.info = {"lines": self.steady.stats["lines"]}
+            return redraw.warp_to_edges(frame, self.steady.canvas(self.w, self.h), a[3], a[4])
         p = self.probs.get(a[0], a[1], frame, self.t)
         self.p = p if self.p is None else self.ema * self.p + (1 - self.ema) * p
         lines = redraw.lines_from_probability(self.p, a[1], self.lp)

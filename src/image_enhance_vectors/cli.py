@@ -444,7 +444,7 @@ def cmd_gate_real(args: argparse.Namespace, argv: list[str]) -> int:
     except FileExistsError as e:
         print(e, file=sys.stderr)
         return 2
-    nets = {(m.args[0], m.args[1]) for m in methods if m.kind == "lines"}
+    nets = {(m.args[0], m.args[1]) for m in methods if m.kind in ("lines", "steady")}
     if args.ref_model:
         nets.add((args.ref_model, 1))
     for name, scale in sorted(nets):
@@ -771,7 +771,8 @@ def main(argv: list[str] | None = None) -> int:
                     help="stretches: a split record, a development sequence in it, the first frame")
     gr.add_argument("--frames", type=int, default=300, help="frames per stretch")
     gr.add_argument("--methods", nargs="+", required=True,
-                    help="unsharp:SIGMA:AMOUNT, cannywarp:CSIGMA:LOW:SIGMA:STRENGTH, lines:MODEL:S:SIGMA:STRENGTH "
+                    help="unsharp:SIGMA:AMOUNT, cannywarp:CSIGMA:LOW:SIGMA:STRENGTH, lines:MODEL:S:SIGMA:STRENGTH, "
+                         "steady:MODEL:S:K:SIGMA:STRENGTH "
                          "(eeye alone is always included)")
     gr.add_argument("--ema", type=float, default=0.5, help="weight of the past in the network's averaged map")
     gr.add_argument("--models", type=Path, default=detect.MODELS_DIR)

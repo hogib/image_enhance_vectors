@@ -1,0 +1,131 @@
+import cv2
+import numpy as np
+
+from image_enhance_vectors import redraw, steady
+
+
+def _scene(shift=0.0, w=160, h=120, streak=False, step=True, seed=0):
+    """Texture, a blurred vertical step at x = 80 + shift, and optionally a thin dark streak at x = 40 + shift."""
+    rng = np.random.default_rng(seed)
+    big = rng.normal(0, 1, (h, w + 40)).astype(np.float32)
+    big = cv2.GaussianBlur(big, (0, 0), 3) * 25 + 110
+    for _ in range(40):                                   # corners for the motion to hold on to
+        c = (int(rng.integers(0, w + 40)), int(rng.integers(0, h)))
+        cv2.circle(big, c, 2, float(rng.integers(60, 170)), -1)
+    x = np.arange(w + 40) + 0.5
+    if step:
+        big += np.where(x > 100, 45.0, 0.0)[None, :]
+    if streak:
+        big -= 30 * np.exp(-((x - 60) ** 2) / (2 * 1.0 ** 2))[None, :]
+    big = cv2.GaussianBlur(big, (0, 0), 2.0)
+    m = np.float32([[1, 0, shift - 20], [0, 1, 0]])
+    return np.clip(cv2.warpAffine(big, m, (w, h), flags=cv2.INTER_LINEAR), 0, 255).astype(np.uint8)
+
+
+def _vline(x, h=120):
+    return np.array([[x, y] for y in np.arange(6.0, h - 6, 1.0)])
+
+
+def test_measure_finds_the_step_and_its_strength():
+    gray = _scene().astype(np.float32)
+    xy = steady.resample(_vline(81.5), 2.0)              # 1.5 px off the step at x = 80
+    offset, weight = steady.measure(gray, xy, steady.SteadyParams())
+    n = steady.normals(xy)
+    moved = xy + n * offset[:, None]
+    assert np.abs(moved[:, 0] - 80).mean() < 0.6
+    assert weight.mean() > 0.8
+
+
+def test_a_streak_gets_almost_no_weight_and_a_flat_place_none():
+    gray = _scene(streak=True).astype(np.float32)
+    sp = steady.SteadyParams()
+    assert steady.measure(gray, steady.resample(_vline(40.0), 2.0), sp)[1].mean() < 0.25
+    assert steady.measure(gray, steady.resample(_vline(125.0), 2.0), sp)[1].mean() < 0.25
+
+
+def test_a_line_fades_in_follows_the_picture_without_the_detector_and_fades_out():
+    st = steady.Steady()
+    w, h = 160, 120
+    tracks = st.step(_scene(0.0), [_vline(80.0)])
+    assert len(tracks) == 1 and abs(tracks[0].gain - 1 / 5) < 1e-9
+    gains = []
+    for t in range(1, 9):                                # the picture moves 1.5 px a frame; no detector after frame 0
+        tracks = st.step(_scene(1.5 * t), None)
+        assert len(tracks) == 1 and tracks[0].ident == 0
+        gains.append(round(tracks[0].gain, 6))
+        assert abs(tracks[0].xy[:, 0].mean() - (80 + 1.5 * t)) < 1.0
+    assert gains[:4] == sorted(gains[:4]) and gains[3] == 1.0 and gains[-1] == 1.0
+    full = st.canvas(w, h).max()
+    assert full > 200
+    # the step disappears from the picture: the line fades over the ramp, it does not pop
+    seen = []
+    for t in range(9, 17):
+        tracks = st.step(_scene(1.5 * 8, step=False), None)
+        seen.append(round(tracks[0].gain, 6) if tracks else 0.0)
+    assert seen[0] == 0.8 and seen[1] == 0.6 and seen[4] == 0.0 and not st.tracks
+
+
+def test_a_detected_line_already_tracked_is_not_born_twice_and_a_new_one_is():
+    st = steady.Steady()
+    st.step(_scene(0.0, streak=True), [_vline(80.0)])
+    tracks = st.step(_scene(0.0, streak=True), [_vline(80.6), _vline(40.0)])
+    assert len(tracks) == 2 and st.stats["born"] == 1
+    assert sorted(round(float(tr.xy[:, 0].mean()) / 10) for tr in tracks) == [4, 8]
+
+
+def test_a_tracked_line_the_detector_no_longer_sees_fades_even_if_a_step_is_there():
+    st = steady.Steady()
+    for _ in range(5):
+        st.step(_scene(0.0), [_vline(80.0)])
+    assert st.tracks[0].gain == 1.0
+    gains = [round(st.step(_scene(0.0), [])[0].gain, 6) for _ in range(4)]
+    assert gains == [0.8, 0.6, 0.4, 0.2]
+
+
+def test_redraw_strength_follows_gain_and_weight():
+    st = steady.Steady()
+    img = _scene(0.0, streak=True)
+    st.step(img, [_vline(80.0), _vline(40.0)])
+    for _ in range(5):
+        st.step(img, [_vline(80.0), _vline(40.0)])
+    canvas = st.canvas(160, 120)
+    cols = np.nonzero(canvas.max(axis=0))[0] / 3
+    assert canvas[:, 3 * 78:3 * 83].max() > 200          # the step: full strength
+    assert canvas[:, 3 * 36:3 * 44].max(axis=1).mean() < 50   # the streak: little or none along most of it
+    out = redraw.warp_to_edges(np.dstack([img] * 3), canvas, 2.0, 0.99)
+    changed = np.abs(out[..., 0].astype(int) - img)
+    assert changed[:, 74:86].mean() > 4 * changed[:, 34:46].mean()
+    assert len(cols) > 0
+
+
+def _disc(w=160, h=120, r=30.0):
+    yy, xx = np.mgrid[0:h, 0:w].astype(np.float32) + 0.5
+    rng = np.random.default_rng(3)
+    img = 90 + 50 * (np.hypot(xx - 80, yy - 60) < r) + cv2.GaussianBlur(rng.normal(0, 1, (h, w)).astype(np.float32), (0, 0), 2) * 12
+    return np.clip(cv2.GaussianBlur(img, (0, 0), 1.8), 0, 255).astype(np.uint8)
+
+
+def _circle(r, n=200):
+    a = np.linspace(0, 2 * np.pi, n)
+    return np.stack([80 + r * np.cos(a), 60 + r * np.sin(a)], axis=1)
+
+
+def test_a_curved_line_keeps_its_shape_over_many_frames():
+    st = steady.Steady()
+    img = _disc()
+    st.step(img, [_circle(30.0)])
+    for _ in range(40):
+        st.step(img, None)
+    assert len(st.tracks) == 1
+    radius = np.hypot(st.tracks[0].xy[:, 0] - 80, st.tracks[0].xy[:, 1] - 60)
+    assert abs(radius.mean() - 30) < 0.7 and radius.std() < 0.7   # no shrinking, no rounding off the edge
+
+
+def test_two_tracks_of_one_edge_become_one():
+    st = steady.Steady()
+    img = _disc()
+    st.step(img, [_circle(30.0)])
+    st.tracks.append(steady.Track(steady.resample(_circle(31.5), 2.0), np.ones(95), 1.0, 0, 99))
+    st.tracks[1].weight = np.ones(len(st.tracks[1].xy))
+    st.step(img, None)
+    assert [tr.ident for tr in st.tracks] == [0]

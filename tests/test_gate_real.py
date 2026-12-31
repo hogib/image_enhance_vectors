@@ -40,7 +40,8 @@ def _write_sequence(root, n=24, w=160, h=120):
 def test_method_specs_are_parsed_and_bad_ones_refused():
     assert gate_real.Method.parse("unsharp:2:1.5").args == (2.0, 1.5)
     assert gate_real.Method.parse("lines:pidinet-tiny-l:2:2.5:0.99").args == ("pidinet-tiny-l", 2, 2.5, 0.99)
-    for bad in ("unsharp:2", "warp:1:2", "lines:m:x:1:1", "eeye:1"):
+    assert gate_real.Method.parse("steady:teed:2:5:2:0.99").args == ("teed", 2, 5, 2.0, 0.99)
+    for bad in ("unsharp:2", "warp:1:2", "lines:m:x:1:1", "eeye:1", "steady:m:2:0:2:1"):
         with pytest.raises(ValueError):
             gate_real.Method.parse(bad)
 
