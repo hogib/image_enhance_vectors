@@ -4,6 +4,9 @@ Draft 1, 2026-12-21. **Provenance:** drafted by Claude (Opus 5.5) from H. Oğuz 
 disclosure. No paper has been read for this plan yet: every method named below is a candidate to read in full
 before it is used or cited.
 
+**Redirected 2026-12-31: section 11 states the current claim, design, evaluation and order of work, and replaces
+sections 1, 4, 7 and 8 where they differ.** Sections 2, 3, 5 and 6 still describe what is built.
+
 ## 1. The idea
 
 An ROV pilot gets the enhanced picture with crisp edges drawn over it, at full resolution, **in real time on
@@ -291,3 +294,125 @@ A pass over the whole design by Claude (Fable 5.2) at the user's request. Open u
    uses contrast in grey levels although visibility depends on contrast over noise. Each tolerance picks its own
    setting, a deployed system has one. Whether a pilot wants edges at all is untested: the overlay option for
    eeye's existing Canny (the first proposal of this project) is still the cheapest check.
+
+## 11. Redirection, 2026-12-31: tracked vector edges that redraw the picture
+
+**Provenance:** drafted by Claude (Fable 5.2) with H. Oğuz Bolat, who made the decisions marked below; record this
+for an AI disclosure. Papers named here were read in full by Claude subagents on 2026-12-26
+(`~/Manuscripts/vector_litreview/READ_LOG.md`), not by a human; each is to be read in full again before it is cited.
+
+### Why
+
+- **The synthetic set misled us.** Its clean shapes on smooth water made Canny score 0.97 and a network look
+  unnecessary. On the first real video (AQUALOC harbour 01, dev, frames 1000 to 1299) Canny gives either a few
+  scraps or texture everywhere (1,230 edge pixels at low 80, 16,500 at 40, about 30,000 at 20, one frame, full
+  resolution), while PiDiNet's map follows object and rock boundaries. Our steps after the detector then dropped
+  most of the network's soft boundaries (about 180 points per frame against Canny's 750). Looked at by eye only.
+- **What the user had in mind** (2026-12-26) is not an overlay: capture the edges, join the loose ends, smooth
+  the lines by least squares, and **redraw a clearer picture**. A scratch demo of that exists
+  (network, hysteresis on the crests, smoothing spline weighted by confidence, bridges across gaps up to 16 px,
+  pixels pulled toward the nearest line); it is not in the repository.
+- **Literature** (six searches, 84 papers read by subagents): each step has prior work. The single-image loop is
+  Orzan et al. 2008 (diffusion curves); the redraw is grid warping (Krylov, Nasonova, Nasonov 2014, after Arad and
+  Gotsman 1999); the tracker's mechanics are close to Klein and Murray 2008 and Tarrio and Pedre 2015, which give
+  camera pose and no edge map. Not found: the steps as one real-time video method on a Pi-class board, a tracker
+  that lets a slow edge network run on some frames only with a steady edge map as the product, edge flicker or
+  false-structure numbers, anything of this kind underwater, a learned edge detector timed on ARM. Work after about
+  2020 was covered thinly, and the papers in `TO_GET.md` are unread.
+
+### Second literature pass, 2026-12-31 (35 more papers read by subagents; 119 in all)
+
+Nothing found takes the claim as a whole. Three statements are withdrawn, one rule is added, two things are adopted:
+
+- **Not claimed:** that detecting rarely and tracking lines in between is new (Quan, Chai, Liu 2021 and Fu et al.
+  2022 do it for straight segments in odometry, Klein and Murray 2008 for edge points); that measuring invented
+  edges is new (ERQA, Kirillova et al. 2022, counts edge pixels in the output that are absent from the truth); that
+  no learned edge detector has been timed on a Raspberry Pi or tried underwater (an abstract reports PiDiNet on a
+  Pi 3B at about 49 s per image; Guo and Li 2024 retrained LDC and TEED on underwater welding images).
+- **Rule: steadiness is never reported alone.** Tang and Lai 2026 (preprint) argue that filtering over time keeps
+  invented detail that persists, so a steadiness score rewards output that is steady and wrong; Azulay et al. 2022
+  give the same warning. The tracker holds a wrong line as steadily as a right one. Every flicker number is
+  reported with correctness over the same frames, and the false-structure measure gets a fourth category: a line
+  kept alive by the tracker after its evidence is gone.
+- **Adopt:** ERQA's edge precision and recall against truth as the pixel-level false-structure score (its public
+  code, after reading the paper); the UAOC underwater contour set (1,766 annotated images, public; the paper was
+  not obtained) as a candidate for real underwater edge truth, once looked at and split.
+- **The literature gate is not passed:** Li et al. 2022, Antón-Canalís et al. 2006 and Wu et al. (journal version
+  10.1007/s11265-014-0936-6) have no open copy and wait for library access. Work on gate 2 proceeds meanwhile.
+
+### Claim
+
+A slow learned edge detector can drive steady, sub-pixel vector edges on live underwater video on a small board,
+because a tracker carries the lines between detector runs. The lines redraw the picture sharper (headline) and can
+be drawn over it (fallback); we measure how often the redraw draws what is not there.
+
+### Decisions (H. Oğuz Bolat, 2026-12-31)
+
+- **Headline output: the redrawn picture.** The overlay is the fallback if gate 2 fails.
+- **Detector: PiDiNet is acceptable for the paper** despite its research-only licence; TEED (MIT) is the one that
+  could ship in electric-eye.
+- **Target: Raspberry Pi 4, 640×512 at 20 frames per second** (AQUALOC's format, 50 ms per frame for everything).
+- **Venues:** a six-page paper for ASYU 2027 (the 2026 edition: deadline 1 June, six pages, IEEE template; 2027 not
+  announced), then a journal version with the full evaluation (IEEE Journal of Oceanic Engineering is the
+  candidate). The conference paper holds back the false-structure and odometry results for the journal.
+
+### Method
+
+| stage | what | status |
+|---|---|---|
+| 1 correct | eeye, full resolution | built |
+| 2 detect | small network at 1/s in its own thread; its result arrives some frames late; confidence kept, no hard threshold | network runs; late arrival to build |
+| 3 vectorize | crests of the confidence map into chains, a confidence per point | built (`detect.ridge`, `vectorize`) |
+| 4 measure | each point moved onto the brightness step at full resolution; a point that cannot be measured is kept and labelled, not dropped | built, drops soft edges: to change |
+| 5 fit | least-squares smoothing of each line, weighted by measurement quality and confidence | demo only |
+| 6 link | ends facing each other across a short gap joined if the picture supports it | demo only |
+| 7 track | lines carried and re-measured every frame; a late detection is moved forward through the stored motions and merged | built; merging late results to build |
+| 8 output | redraw from measured lines by default; overlay with the three labels drawn differently | demo only |
+
+Every point carries one of three labels through the pipeline: **measured**, **unmeasured**, **bridged**.
+
+### Evaluation
+
+- **Data:** synthetic video, second version (seabed texture, soft edges, parallax, distractors); AQUALOC and
+  Brackish dev for real video; held-out sequences and 3D TURBID only after the freeze.
+- **Measures:** accuracy and position error against truth (synthetic); steadiness (edge flicker; for the redrawn
+  video, frame-to-frame error after motion compensation); false structure (synthetic: share of drawn and redrawn
+  edges with no true edge, by label; 3D TURBID: distance to the clean reference against the input's); task
+  (feature matching and visual odometry on AQUALOC, uie_bench's protocol, vendored); cost per stage on the Pi 4.
+- **Baselines:** eeye alone; unsharp masking; grid warping from raw Canny per frame; the network's edges per frame
+  without the tracker; tracked Canny.
+- **Ablations:** no tracker, no measurement, no fit, no linking, detector every K frames, result L frames late.
+
+### Hypotheses (numeric thresholds are set after the first real-video numbers and before the freeze)
+
+1. With the detector every K frames, accuracy stays close to every frame, and flicker is several times lower.
+2. The redraw does not hurt matching or odometry against eeye alone, and beats unsharp masking and raw-Canny grid
+   warping on fidelity and steadiness.
+3. Bridged and unmeasured lines are wrong more often than measured ones, by a reported margin; lines the tracker
+   keeps after their evidence is gone are counted separately.
+4. The whole pipeline holds 20 frames per second at 640×512 on the Pi 4.
+
+### Order of work, with gates
+
+1. **Literature gate:** obtain and read Li et al. 2022 (10.1109/tvcg.2021.3061131), Antón-Canalís et al. 2006
+   (10.1007/11864349_46), Wu, Wang, Chiu 2013 (10.1109/sips.2013.6674482); a second search pass for work after
+   2020. If one of them does what the claim says, stop and rethink.
+2. **Real-video gate:** baselines and the steadiness and matching measures; the demo redraw against them on
+   AQUALOC dev. If the redraw loses, the paper is overlay-first.
+3. **Pipeline:** soft edges and labels, fit, link, late detections.
+4. **Synthetic set, second version.**
+5. **Speed** on the Pi 4.
+6. **Freeze and held-out run.**
+
+### Risks
+
+- **Speed.** The tracker takes about 41 ms per frame on one server core in Python; a Pi 4 core is several times
+  slower. Hypothesis 4 probably needs the tracker in native code. For a June deadline this is the item most likely
+  to slip; the conference paper then states the measured rate.
+- **Parallax.** The tracker moves the whole picture as one similarity; real seabed has depth. Whether the per-point
+  re-measurement absorbs it is untested.
+- **Hypothesis 2 may fail:** one paper read (Summers, Jones, Seale 2025) found sharpening made underwater feature
+  matching worse.
+- **Open:** scoring TEED on the first synthetic set. The run of 2026-12-26 was killed for memory on udap2 after
+  12 of 20 clips and nothing was saved. Claude's advice is to drop it (it would only add a score on the set that
+  misled us); not decided.
