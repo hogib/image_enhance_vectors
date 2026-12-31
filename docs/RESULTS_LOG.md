@@ -665,3 +665,53 @@ when the tree was dirty, `uncommitted.patch`. Entries are drafted by Claude (Opu
   threshold no longer costs texture, so 0.3 is the threshold to use.
 - Cost stands as timed: 102 ms per frame for the network alone on the Pi 4 at this size with four threads.
 - The set has no distractors, as before.
+
+## 2026-12-31: gate 2, sharpeners on real dev video, first run (lines found fresh on every frame)
+
+- The plan was redirected (docs/PLAN.md, section 11): the picture is redrawn sharper along lines. New: `redraw.py`
+  (grid warp toward edge points with the displacement of Krylov, Nasonova, Nasonov 2014, read in full; lines fitted
+  to a network's probability by a weighted smoothing spline and linked across gaps), `gate_real.py` and the
+  `gate-real` command (methods compared on stretches of real dev video; resumable by stretch; refuses sequences
+  that are not development), `warp_error.py` (flow warping error, vendored from uie_bench).
+- On udap2: `uv run image-enhance-vectors gate-real --pieces` harbour 01 at 1000, 2500, 4000; harbour 04 at 500,
+  2000, 3500; archaeological 06 at 500, 1500, 2500 `--frames 300 --workers 6 --samples --ref-model pidinet-tiny-l
+  --methods` (13, below) `--out runs/2026-12-31-gate2-real`; commit `9da3aaa`, clean tree; 2,700 frames, 16 min.
+  Run folder copied to `runs/` here. The exact command is in its `provenance.json`.
+- There is no edge truth on this video: nothing here says whether a sharpened edge is real.
+- Ratios to eeye alone, all nine stretches. Width: the step's height over its steepest slope at reference points
+  (strong Canny pixels of the eeye frame; points of the network's lines), below 1 is sharper. Flicker: flow warping
+  error. Matches: ORB matches consistent with one fundamental matrix, 1 and 20 frames apart.
+
+  | method | width at Canny | width at lines | flicker | matches, 1 | matches, 20 | ms |
+  |---|---|---|---|---|---|---|
+  | unsharp, sigma 2, amount 0.25 | 0.896 | 0.854 | 1.44 | 1.064 | 1.095 | 6 |
+  | unsharp, 0.5 | 0.815 | 0.750 | 1.96 | 1.095 | 1.088 | 6 |
+  | unsharp, 1 | 0.700 | 0.610 | 3.26 | 1.118 | 1.113 | 6 |
+  | warp to raw Canny (low 40), strength 0.5 | 0.820 | 0.921 | 1.13 | 0.891 | 0.898 | 26 |
+  | warp to raw Canny (low 40), 0.99 | 0.762 | 0.881 | 1.30 | 0.703 | 0.688 | 26 |
+  | warp to raw Canny (low 80), 0.5 | 0.826 | 0.956 | 1.06 | 0.933 | 0.944 | 24 |
+  | warp to raw Canny (low 80), 0.99 | 0.778 | 0.934 | 1.14 | 0.853 | 0.846 | 24 |
+  | warp to raw Canny (low 40), blur 3, 0.99 | 0.689 | 0.847 | 1.51 | 0.589 | 0.556 | 26 |
+  | warp to lines, network 1/1, 0.5 | 0.838 | 0.916 | 1.05 | 0.935 | 0.914 | 127 |
+  | warp to lines, network 1/1, 0.99 | 0.739 | 0.828 | 1.14 | 0.854 | 0.805 | 128 |
+  | warp to lines, network 1/2, 0.5 | 0.949 | 0.956 | 1.04 | 0.956 | 0.923 | 122 |
+  | warp to lines, network 1/2, 0.99 | 0.879 | 0.888 | 1.12 | 0.889 | 0.832 | 83 |
+  | warp to lines, network 1/2, blur 3, 0.99 | 0.841 | 0.861 | 1.21 | 0.822 | 0.747 | 83 |
+
+- **At about the same width at the Canny points (0.82 to 0.84):** unsharp 0.5 flickers 1.96 times eeye and gains
+  matches (1.09); the warp to raw Canny flickers 1.13 and loses them (0.89); the warp to fitted lines flickers 1.05
+  and loses fewer (0.93). The order is the same on each of the three sequences.
+- **Both warps are much steadier than unsharp masking and both cost feature matches, which unsharp masking gains.**
+  Hypothesis 2's "does not hurt matching" fails for lines found fresh on every frame.
+- **Fitted lines against raw Canny: a small margin** (flicker 1.05 against 1.13, matches 0.93 against 0.89 at
+  equal width), not a result to rest on.
+- **Faults of this run's measures, fixed afterwards:** the overshoot columns of its summary are meaningless (the
+  mean of a ratio whose denominator can be near zero; values in the hundreds). The width is biased by grain: the
+  median width under eeye is 1.7 px at the Canny points, which is the steepest slope of single noisy profiles, so a
+  method that amplifies grain (unsharp masking) reads as narrower than it is. Both are recomputed in the next run
+  (profiles averaged along the edge; overshoot relative to eeye's step).
+- By eye (harbour 01, frames 1000 to 1299, six-panel video and stills, not kept): the warp to raw Canny breaks
+  seabed texture into flat cells; the warp to fitted lines gives the objects clean outlines and leaves the rest,
+  but the lines change every frame (patches snap sharp and soft), the outline looks cut out against its soft
+  surroundings, and lines lying on streaks pinch hairline creases. `steady.py` (lines tracked through the video,
+  each point pulling by the step measured under it, fades over five frames) was written for the first and third.

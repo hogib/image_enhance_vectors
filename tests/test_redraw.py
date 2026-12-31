@@ -99,3 +99,13 @@ def test_a_gap_with_faint_support_is_bridged_and_one_without_is_not():
 def test_lines_scale_to_full_resolution():
     lines = redraw.lines_from_probability(_ridge_map(), s=2)
     assert lines.lines[0][:, 0].max() > 150
+
+
+def test_the_picture_border_is_not_a_line():
+    p = _ridge_map()
+    p[:2] = 0.9
+    p[:, -2:] = 0.9
+    lines = redraw.lines_from_probability(p)
+    assert len(lines.lines) == 1
+    xy = lines.lines[0]
+    assert xy[:, 1].min() > 20 and xy[:, 0].max() < 96 - 5

@@ -97,6 +97,8 @@ class LineParams:
     gap: float = 16.0        # longest bridge, full-resolution pixels
     angle: float = 35.0      # each end's direction and the bridge may differ by this many degrees
     bridge_p: float = 0.05   # least probability anywhere along a bridge, its two ends aside
+    border: float = 6.0      # the probability this close to the picture's border is ignored, full-resolution
+                             # pixels: the networks mark the frame itself as an edge
 
 
 def _sample(p: np.ndarray, xy: np.ndarray) -> np.ndarray:
@@ -155,6 +157,10 @@ def link(lines: list[np.ndarray], p: np.ndarray, s: int, lp: LineParams) -> list
 
 def lines_from_probability(p: np.ndarray, s: int = 1, lp: LineParams = LineParams()) -> Lines:
     """Fitted, linked lines at full resolution from an edge probability map at 1/s."""
+    b = int(np.ceil(lp.border / s))
+    if b > 0:
+        p = p.copy()
+        p[:b], p[-b:], p[:, :b], p[:, -b:] = 0, 0, 0, 0
     weak = detect.ridge(p, lp.low) > 0
     strong = weak & (p >= lp.high)
     n, lab = cv2.connectedComponents(weak.astype(np.uint8), connectivity=8)

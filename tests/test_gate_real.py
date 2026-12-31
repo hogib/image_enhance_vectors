@@ -80,10 +80,21 @@ def test_step_width_follows_the_blur_and_overshoot_sees_a_halo():
     assert np.allclose(h_soft, 120, atol=8)
     # a Gaussian-blurred step's height over its steepest slope is sigma * sqrt(2 pi)
     assert abs(np.median(w_soft) - 3.0 * 2.5066) < 0.8 and abs(np.median(w_sharp) - 2.5066) < 0.6
-    assert o_soft.max() < 0.02
+    assert o_soft.max() < 2.0          # grey levels
     from image_enhance_vectors import redraw
     halo = redraw.unsharp(np.dstack([sharp] * 3).round().astype(np.uint8), 1.5, 1.5)[..., 0]
-    assert gate_real.step_stats(gate_real.profiles(halo, pts, normal))[2].mean() > 0.1
+    assert gate_real.step_stats(gate_real.profiles(halo, pts, normal))[2].mean() > 12   # of a 120 step
+
+
+def test_step_width_is_not_fooled_by_grain():
+    rng = np.random.default_rng(0)
+    xy = np.array([[40.0, y] for y in range(10, 50)], np.float32)
+    soft = _step_picture(3.0)
+    noisy = soft + rng.normal(0, 6, soft.shape).astype(np.float32)
+    pts, normal = gate_real.reference_points(soft, xy)
+    clean_w = np.median(gate_real.step_stats(gate_real.profiles(soft, pts, normal))[1])
+    noisy_w = np.median(gate_real.step_stats(gate_real.profiles(noisy, pts, normal))[1])
+    assert noisy_w > 0.75 * clean_w
 
 
 def test_reference_points_are_thinned_to_the_limit():

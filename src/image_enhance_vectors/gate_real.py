@@ -21,9 +21,10 @@ and is measured, per frame, by
   width_R, over_R, n_R    at reference edge points of the eeye frame (R = canny: strong Canny pixels; R = lines:
                           points of lines fitted to the reference network's probability of that frame alone), the
                           brightness profile across the edge is read in the output: width is the step's height over
-                          its steepest slope (pixels; the median over points), over is how far the profile leaves
-                          the range of its two plateaus, as a share of the height (the mean; unsharp masking's
-                          halo; one wider than about 6 pixels reaches the plateaus and is not seen). The points and their directions come from the eeye frame, so every method is read
+                          its steepest slope (pixels; the median over points), over is how much farther the profile
+                          leaves the range of its two plateaus than eeye's does there, as a share of eeye's step
+                          height (the mean; unsharp masking's halo; one wider than about 6 pixels reaches the
+                          plateaus and is not seen). The points and their directions come from the eeye frame, so every method is read
                           at the same places; two sets, because each warp is driven by one of them.
 There is no edge truth here, so nothing in this file says whether a sharpened edge is real.
 
@@ -51,6 +52,7 @@ REF_CANNY = (1.0, 80.0)   # sigma and low threshold of the reference Canny set
 REF_MAX = 2000            # reference points per set and frame, at most
 REF_MIN_HEIGHT = 8.0      # a reference point counts if eeye's step there is at least this high (grey levels)
 PROFILE_T = np.arange(-8.0, 8.01, 0.5)
+PROFILE_ALONG = 5         # parallel profiles averaged at each reference point
 
 
 @dataclass(frozen=True)
@@ -156,23 +158,30 @@ def reference_points(gray: np.ndarray, xy: np.ndarray) -> tuple[np.ndarray, np.n
 
 
 def profiles(gray: np.ndarray, xy: np.ndarray, normal: np.ndarray) -> np.ndarray:
-    """(N, T) brightness across the edge at each point, at PROFILE_T pixels along its direction."""
-    x = xy[:, 0:1] + normal[:, 0:1] * PROFILE_T[None, :] - 0.5
-    y = xy[:, 1:2] + normal[:, 1:2] * PROFILE_T[None, :] - 0.5
-    return cv2.remap(gray.astype(np.float32), x.astype(np.float32), y.astype(np.float32), cv2.INTER_LINEAR,
-                     borderMode=cv2.BORDER_REPLICATE)
+    """(N, T) brightness across the edge at each point, at PROFILE_T pixels along its direction, averaged over
+    PROFILE_ALONG parallel profiles one pixel apart along the edge. Without the averaging the steepest slope of a
+    profile is mostly grain, and anything that amplifies grain reads as a narrower edge (seen in the first run)."""
+    g = gray.astype(np.float32)
+    out = np.zeros((len(xy), len(PROFILE_T)), np.float32)
+    half = PROFILE_ALONG // 2
+    for k in range(-half, half + 1):
+        x = xy[:, 0:1] - normal[:, 1:2] * k + normal[:, 0:1] * PROFILE_T[None, :] - 0.5
+        y = xy[:, 1:2] + normal[:, 0:1] * k + normal[:, 1:2] * PROFILE_T[None, :] - 0.5
+        out += cv2.remap(g, x.astype(np.float32), y.astype(np.float32), cv2.INTER_LINEAR,
+                         borderMode=cv2.BORDER_REPLICATE)
+    return out / (2 * half + 1)
 
 
 def step_stats(prof: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Per profile: the step's height (far side minus near side plateau, absolute), its width (height over the
-    steepest slope, pixels) and its overshoot (how far the profile leaves the plateaus' range, over the height)."""
+    steepest slope, pixels) and its overshoot (how far the profile leaves the plateaus' range, grey levels)."""
     far, near = prof[:, PROFILE_T >= 6.5].mean(axis=1), prof[:, PROFILE_T <= -6.5].mean(axis=1)
     height = np.abs(far - near)
     slope = np.abs(np.diff(prof, axis=1)).max(axis=1) / (PROFILE_T[1] - PROFILE_T[0])
     hi, lo = np.maximum(far, near), np.minimum(far, near)
     over = np.maximum(prof.max(axis=1) - hi, 0) + np.maximum(lo - prof.min(axis=1), 0)
     safe = np.maximum(height, 1e-6)
-    return height, safe / np.maximum(slope, 1e-6), over / safe
+    return height, safe / np.maximum(slope, 1e-6), over
 
 
 def features(orb: cv2.ORB, frame: np.ndarray) -> tuple[np.ndarray, np.ndarray | None]:
@@ -233,8 +242,12 @@ def run_piece(raw: list[np.ndarray], fps: float, methods: list[Method], models: 
             candidates["lines"] = np.concatenate(fitted) if fitted else np.zeros((0, 2))
         for name, cand in candidates.items():
             xy, normal = reference_points(gray, cand)
-            keep = step_stats(profiles(gray, xy, normal))[0] >= REF_MIN_HEIGHT if len(xy) else np.zeros(0, bool)
-            refs[name] = (xy[keep], normal[keep])
+            if len(xy):
+                height, _, over = step_stats(profiles(gray, xy, normal))
+                keep = height >= REF_MIN_HEIGHT
+                refs[name] = (xy[keep], normal[keep], height[keep], over[keep])
+            else:
+                refs[name] = (xy, normal, np.zeros(0), np.zeros(0))
         for k, run in enumerate(runners):
             t0 = time.perf_counter()
             out = run(frame)
@@ -247,11 +260,13 @@ def run_piece(raw: list[np.ndarray], fps: float, methods: list[Method], models: 
                    "bridges": run.info.get("bridges", "")}
             out_gray = cv2.cvtColor(out, cv2.COLOR_BGR2GRAY)
             for name in ("canny", "lines"):
-                xy, normal = refs.get(name, (np.zeros((0, 2)), None))
+                xy, normal, ref_height, ref_over = refs.get(name, (np.zeros((0, 2)), None, None, None))
                 row[f"n_{name}"] = len(xy)
                 if len(xy):
                     _, width, over = step_stats(profiles(out_gray, xy, normal))
-                    row[f"width_{name}"], row[f"over_{name}"] = float(np.median(width)), float(over.mean())
+                    # overshoot the method added, as a share of the step eeye has there (at least REF_MIN_HEIGHT)
+                    row[f"width_{name}"] = float(np.median(width))
+                    row[f"over_{name}"] = float(np.mean((over - ref_over) / ref_height))
                 else:
                     row[f"width_{name}"], row[f"over_{name}"] = "", ""
             if prev[k] is not None:
