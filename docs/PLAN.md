@@ -337,8 +337,32 @@ Nothing found takes the claim as a whole. Three statements are withdrawn, one ru
 - **Adopt:** ERQA's edge precision and recall against truth as the pixel-level false-structure score (its public
   code, after reading the paper); the UAOC underwater contour set (1,766 annotated images, public; the paper was
   not obtained) as a candidate for real underwater edge truth, once looked at and split.
-- **The literature gate is not passed:** Li et al. 2022, Antón-Canalís et al. 2006 and Wu et al. (journal version
-  10.1007/s11265-014-0936-6) have no open copy and wait for library access. Work on gate 2 proceeds meanwhile.
+- At the time of this pass Li et al. 2022, Antón-Canalís et al. 2006 and Wu et al. had no open copy; they were
+  obtained and read afterwards (next subsection).
+
+### The three gate papers, read in full by Claude on 2026-12-31 (PDFs fetched by H. Oğuz Bolat)
+
+Notes: `~/Manuscripts/vector_litreview/READ_LOG.md`, last section. **None takes the claim; the literature gate is
+passed for these three.** Still unread: the other items of `TO_GET.md`, and the journal version of Wu et al.
+
+- **Li et al. 2022** (IEEE TVCG 28(9), 10.1109/TVCG.2021.3061131) is the closest prior work and is to be cited as
+  such: natural video turned into diffusion curves with temporal coherence, also shown as an upsampler. It runs
+  Canny on every frame, propagates only faint curves (by optical flow, each curve as a rigid body), states that
+  propagating strong curves "will bring visual artifacts on edges", steadies strong curves using the previous and
+  the next frame, takes 2 to 7.5 s per frame at about 400x250, and replaces the picture by a diffusion fill (its
+  own limitation: rocks and waves blurred). To answer in the paper: we carry strong edges and it works because each
+  point is measured against the picture again on every frame (gate 2, second run); the flow warping error as the
+  steadiness measure is not ours.
+- **Antón-Canalís et al. 2006, AddCanny** (10.1007/11864349_46): a per-frame detector, nothing tracked. It names
+  "blinking edges" and proposes a measure (squared difference of the distance transforms of consecutive edge maps,
+  no motion compensation). **Not to be claimed: that edge flicker in video has not been measured.** It blames
+  Canny's two-threshold hysteresis for the blinking, which is the step `redraw.lines_from_probability` applies to
+  the network's crests.
+- **Wu, Wang, Chiu 2013** (SiPS, 10.1109/sips.2013.6674482; ICIP, 10.1109/icip.2013.6738177): the still-image idea
+  in a simple form (Canny map, staircase smoothed, cubic splines, up-scaled curves mark where a bicubic result is
+  enhanced); no fit against the picture, no video, no numbers. To be cited for the idea.
+- **To try (from AddCanny):** a line finder that does not hang a line on single pixels above the high threshold,
+  against the present hysteresis, on the per-frame method of gate 2.
 
 ### Claim
 
