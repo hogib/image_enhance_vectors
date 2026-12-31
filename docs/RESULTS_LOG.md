@@ -767,3 +767,50 @@ when the tree was dirty, `uncommitted.patch`. Entries are drafted by Claude (Opu
 - By eye (harbour 01, frames 1000 to 1299, stills from a six-panel video, not kept): the outline of an object stays
   in place over consecutive frames; a first version that fitted each line again on every frame let lines shrink
   into rounded copies beside their edge (fixed before this run, with a test).
+
+## 2027-01-01: gate 2, third run: where the matches go, line finders, joined tracks, strength
+
+- **Where the matches go** (harbour 01, frames 1000 to 1119, tracked redraw at strength 0.99, a scratch script, not
+  kept): 15 % of the picture is within 6 px of a line that pulls, and 48 % of ORB's 1000 keypoints are there.
+  Inliers between neighbouring frames fall from 320 to 298 near lines (7 %) and from 334 to 331 elsewhere (1 to
+  2 %). Of eeye's keypoints, 58 % are found again at the same place in the redrawn frame near lines, 93 % elsewhere.
+  The share of ratio-test matches that fit one fundamental matrix hardly moves (0.941 against 0.948 over the
+  second run): matches are fewer, not wrong. Letting a point's weight follow the measured one over three frames
+  (so the pull cannot change abruptly) changed nothing (match rate near lines 0.612 before, 0.613 after). The
+  cause is the warp itself: it alters the patches around edges, which is where feature points are.
+- New in the code: `steady.py` with fades and support per point, newly detected stretches joined to the end of the
+  line they continue, weights following the measurement slowly; `redraw.LineParams.finder` ("hysteresis",
+  "single", "dynamic": one threshold per frame at the mean crest probability, after AddCanny).
+- On udap2: the same nine stretches and options as before, 11 methods, `--out runs/2027-01-01-gate2-real-joined`;
+  tree at `5ae5930` plus the uncommitted changes above (`uncommitted.patch` in the run folder; committed
+  afterwards without change); 2,700 frames, 30 min. Run folder copied to `runs/` here.
+- Ratios to eeye alone, network at 1/1 unless said:
+
+  | method | width at lines | flicker | matches, 1 | matches, 20 | lines per frame |
+  |---|---|---|---|---|---|
+  | unsharp, 0.5 | 0.784 | 1.96 | 1.095 | 1.088 | |
+  | lines fresh each frame, hysteresis | 0.767 | 1.140 | 0.854 | 0.812 | 57 |
+  | lines fresh each frame, single threshold | 0.754 | 1.127 | 0.858 | 0.803 | 62 |
+  | lines fresh each frame, threshold per frame | 0.736 | 1.152 | 0.831 | 0.792 | 91 |
+  | tracked, strength 0.25 | 0.924 | 0.998 | 0.999 | 0.983 | 81 |
+  | tracked, 0.5 | 0.870 | 1.008 | 0.981 | 0.976 | 81 |
+  | tracked, 0.75 | 0.827 | 1.022 | 0.964 | 0.904 | 81 |
+  | tracked, 0.99 | 0.793 | 1.038 | 0.950 | 0.866 | 81 |
+  | tracked, 0.99, threshold per frame | 0.789 | 1.035 | 0.949 | 0.858 | 107 |
+  | tracked, 0.99, network every 5th frame | 0.788 | 1.051 | 0.932 | 0.837 | 125 |
+  | tracked, 0.99, network at 1/2 every 5th frame | 0.829 | 1.038 | 0.944 | 0.869 | 106 |
+
+- **Strength is a dial between sharpening and matches.** At 0.25 edges are 8 % narrower with no added flicker and
+  no lost matches; at 0.5, 13 % narrower for 2 %; at 0.99, 21 % narrower for 5 % (13 % across 20 frames). Unsharp
+  masking at the width of 0.99 flickers 1.96 times eeye and gains matches. Hypothesis 2 is to be restated as this
+  trade, not as "does not hurt matching".
+- **The line finders make no difference worth having.** A single threshold is level with hysteresis on the
+  per-frame method (flicker 1.127 against 1.140), the per-frame threshold is slightly worse and finds more lines;
+  on the tracked method the finder does not matter. AddCanny's diagnosis of hysteresis does not carry over to a
+  network's probability here. Hysteresis stays.
+- **Joining:** the tracked methods now hold 81 lines per frame against the detector's 57 (second run: two to three
+  times the detector's). Scores against the second run at the same setting: flicker 1.038 against 1.033, matches
+  0.950 against 0.954 at one frame and 0.866 against 0.882 at twenty: level, slightly worse at twenty frames,
+  cause not looked at. Time per frame rose from 222 to 241 ms on one udap2 core.
+- **UAOC cannot be used:** the repository its paper names (github.com/yiwangtz/UAOC) holds an empty README and
+  nothing else (looked at 2027-01-01). Edge truth has to come from the second synthetic set.
