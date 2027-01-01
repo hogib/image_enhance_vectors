@@ -76,6 +76,10 @@ class SteadyParams:
     ramp: int = 5            # frames for a line to fade in or out
     min_points: int = 5      # shortest line kept or born
     features: int = 300      # corners followed for the motion
+    nearness: str = "map"    # how "within `near` of a line" is decided where detector lines are handed over:
+                             # "map", the distance from each pixel to the nearest pixel a line is drawn on (two
+                             # distance transforms over the picture); "geometry", the distance from the point to
+                             # the lines' segments (no picture-sized work; not the same numbers at the threshold)
     motion_scale: int = 1    # the motion is fitted on the picture at 1 / this size (2: a quarter of the pixels;
                              # the following window and pyramid shrink with it); the fit is carried back to full
                              # size. On the Pi 4 the estimate takes 34 ms at 1 and 9 at 2 (2027-01-01)
@@ -235,22 +239,52 @@ def _near_map(lines: list[np.ndarray], w: int, h: int) -> np.ndarray:
     return cv2.distanceTransform(canvas, cv2.DIST_L2, 3)
 
 
-def free_stretches(detected: list[np.ndarray], near_tracked: np.ndarray, sp: SteadyParams,
-                   impl: str | None = None) -> list[np.ndarray]:
-    """The stretches of the detected lines that no tracked line covers (`near_tracked`: the distance to the
-    nearest tracked line), as chains of points `spacing` apart, two points or more each. "python": the loop here;
-    "native": the same arithmetic in C (native/redraw.c), the same numbers to the last bit."""
+def near_lines(points: np.ndarray, xy: np.ndarray, lens: np.ndarray, near: float, size: tuple,
+               impl: str | None = None) -> np.ndarray:
+    """Which of `points` lie within `near` pixels of the lines `xy` laid end to end (`lens` points each), by the
+    distance to their segments. `size`: (w, h) of the picture. "python": every point against every segment;
+    "native": the same arithmetic in C on segments sorted into cells, the same answers."""
+    if (impl or native.choice()) == "native":
+        return native.near_points(points, xy, lens, near, *size)
+    out = np.zeros(len(points), bool)
+    ends = np.cumsum(lens)[:-1]
+    keep = np.ones(max(len(xy) - 1, 0), bool)
+    keep[ends[(ends >= 1) & (ends <= len(keep))] - 1] = False          # no segment from one line to the next
+    a, b = xy[:-1][keep], xy[1:][keep]
+    if not len(a):
+        return out
+    ab = b - a
+    den = ab[:, 0] * ab[:, 0] + ab[:, 1] * ab[:, 1]
+    for i in range(0, len(points), 256):
+        p = points[i:i + 256, None, :]
+        t = ((p[..., 0] - a[:, 0]) * ab[:, 0] + (p[..., 1] - a[:, 1]) * ab[:, 1]) / np.where(den > 0, den, 1.0)
+        t = np.clip(np.where(den > 0, t, 0.0), 0.0, 1.0)
+        dx, dy = p[..., 0] - (a[:, 0] + t * ab[:, 0]), p[..., 1] - (a[:, 1] + t * ab[:, 1])
+        out[i:i + 256] = (dx * dx + dy * dy <= near * near).any(axis=1)
+    return out
+
+
+def free_stretches(detected: list[np.ndarray], near_tracked, sp: SteadyParams, impl: str | None = None,
+                   size: tuple | None = None) -> list[np.ndarray]:
+    """The stretches of the detected lines that no tracked line covers, as chains of points `spacing` apart, two
+    points or more each. `near_tracked`: the distance to the nearest tracked line at every pixel; or the tracked
+    lines themselves as (points end to end, point counts), with `size` = (w, h), for nearness by geometry.
+    "python": the loop here; "native": the same arithmetic in C (native/redraw.c), the same numbers to the last
+    bit."""
     if (impl or native.choice()) == "native":
         if not detected:
             return []
         xy, lens = native.free_stretches(np.concatenate(detected), np.array([len(line) for line in detected]),
-                                         near_tracked, sp.near, sp.spacing)
+                                         near_tracked, sp.near, sp.spacing, size)
         a = np.concatenate([[0], np.cumsum(lens)]).tolist()
         return [xy[i:j] for i, j in zip(a[:-1], a[1:])]
     stretches = []
     for line in detected:
         pts = resample(line, 1.0)
-        free = _at(near_tracked, pts) > sp.near
+        if isinstance(near_tracked, tuple):
+            free = ~near_lines(pts, *near_tracked, sp.near, size, "python")
+        else:
+            free = _at(near_tracked, pts) > sp.near
         edges = np.flatnonzero(np.diff(np.concatenate([[0], free.astype(np.int8), [0]])))
         for a, b in zip(edges[::2], edges[1::2]):
             xy = resample(pts[a:b], sp.spacing)
@@ -547,16 +581,20 @@ class Steady:
             since = self._since(age)
             detected = [(line - 0.5) @ since[:2, :2].T + since[:2, 2] + 0.5 for line in detected]
             back = np.linalg.inv(since)
-        near_detected = _near_map(detected, w, h)
-        sup = mean_along((_at(near_detected, xy) <= sp.near).astype(np.float64), lens, sp.support_points) >= sp.support
         a = np.concatenate([[0], np.cumsum(lens)]).tolist()
-        pts = np.round((xy - 0.5) * 16).astype(np.int32)
-        canvas = np.full((h, w), 255, np.uint8)
-        if len(lens):
-            cv2.polylines(canvas, [pts[i:j].reshape(-1, 1, 2) for i, j in zip(a[:-1], a[1:]) if j - i >= 2], False, 0, 1,
-                          cv2.LINE_8, shift=4)
-        near_tracked = cv2.distanceTransform(canvas, cv2.DIST_L2, 3)          # _near_map of the tracked lines
-        stretches = free_stretches(detected, near_tracked, sp)
+        if sp.nearness == "geometry":
+            at_detected = self._near_detected(xy, detected, w, h)
+            stretches = free_stretches(detected, (xy, lens), sp, size=(w, h))
+        else:
+            at_detected = _at(_near_map(detected, w, h), xy) <= sp.near
+            pts = np.round((xy - 0.5) * 16).astype(np.int32)
+            canvas = np.full((h, w), 255, np.uint8)
+            if len(lens):
+                cv2.polylines(canvas, [pts[i:j].reshape(-1, 1, 2) for i, j in zip(a[:-1], a[1:]) if j - i >= 2],
+                              False, 0, 1, cv2.LINE_8, shift=4)
+            near_tracked = cv2.distanceTransform(canvas, cv2.DIST_L2, 3)      # _near_map of the tracked lines
+            stretches = free_stretches(detected, near_tracked, sp)
+        sup = mean_along(at_detected.astype(np.float64), lens, sp.support_points) >= sp.support
         weights = [weight for _, weight, _ in measure_all(gray, stretches, sp, short="native")]
         if native.choice() == "native" and sp.min_points >= 3 and len(lens) and lens.min() >= 3:
             state, sup, born, joined = self._join_native(state, sup, stretches, weights, a)
@@ -575,6 +613,13 @@ class Steady:
                 sup = np.where(seen, sup, measured & ((missed < sp.misses) | (not sp.confirmed)))
         state["missed"] = missed
         return self._finish(state, sup, frame_gray, born, joined)
+
+    def _near_detected(self, xy: np.ndarray, detected: list[np.ndarray], w: int, h: int) -> np.ndarray:
+        """Which of the points `xy` lie within `near` of a detected line, by geometry."""
+        if not detected:
+            return np.zeros(len(xy), bool)
+        return near_lines(xy, np.concatenate(detected), np.array([len(line) for line in detected]), self.sp.near,
+                          (w, h))
 
     def _join_line_by_line(self, state: dict, sup: np.ndarray, stretches: list, weights: list):
         """The new stretches joined to the lines or born, by `_attach` on the Track objects (the reference)."""
@@ -672,20 +717,18 @@ class Steady:
                 then = (xy - 0.5) @ back[:2, :2].T + back[:2, 2] + 0.5
                 return (then[:, 0] >= 0) & (then[:, 0] <= w) & (then[:, 1] >= 0) & (then[:, 1] <= h)
         if detected is not None:
-            near_detected = _near_map(detected, w, h)
+            geometry = sp.nearness == "geometry"
+            near_detected = None if geometry else _near_map(detected, w, h)
             for tr in self.tracks:
-                tr.sup = uniform_filter1d((_at(near_detected, tr.xy) <= sp.near).astype(np.float64), size(tr),
-                                          mode="nearest") >= sp.support
-            near_tracked = _near_map([tr.xy for tr in self.tracks], w, h)
-            stretches = []
-            for line in detected:
-                pts = resample(line, 1.0)
-                free = _at(near_tracked, pts) > sp.near
-                edges = np.flatnonzero(np.diff(np.concatenate([[0], free.astype(np.int8), [0]])))
-                for a, b in zip(edges[::2], edges[1::2]):
-                    xy = resample(pts[a:b], sp.spacing)
-                    if len(xy) >= 2:
-                        stretches.append(xy)
+                at_detected = self._near_detected(tr.xy, detected, w, h) if geometry else \
+                    _at(near_detected, tr.xy) <= sp.near
+                tr.sup = uniform_filter1d(at_detected.astype(np.float64), size(tr), mode="nearest") >= sp.support
+            if geometry:
+                flat = np.concatenate([tr.xy for tr in self.tracks]) if self.tracks else np.zeros((0, 2))
+                stretches = free_stretches(detected, (flat, np.array([len(tr.xy) for tr in self.tracks], np.intp)),
+                                           sp, size=(w, h))
+            else:
+                stretches = free_stretches(detected, _near_map([tr.xy for tr in self.tracks], w, h), sp)
             fresh = [(xy, weight) for xy, (_, weight, _) in zip(stretches, measure_all(gray, stretches, sp, short="native"))]
             ends = self._line_ends()
             for xy, weight in fresh:

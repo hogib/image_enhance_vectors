@@ -69,11 +69,11 @@ def _instrumented(clock: _StackClock):
 
 def time_clip(frames: list[np.ndarray], model: Path, s: int, k: int, sigma: float = 2.0, strength: float = 0.99, *,
               threads: int = 1, warmup: int = 10, lp: redraw.LineParams = redraw.LineParams(),
-              direct: bool = True, motion_scale: int = 1) -> list[dict]:
+              direct: bool = True, motion_scale: int = 1, nearness: str = "map") -> list[dict]:
     """Rows (frame, detector_ran, stage, ms, lines, points) for the counted frames of one clip of corrected frames."""
     cv2.setNumThreads(threads)
     net = detect.Onnx(model, s, 0.5, threads=threads)
-    st = steady.Steady(steady.SteadyParams(motion_scale=motion_scale))
+    st = steady.Steady(steady.SteadyParams(motion_scale=motion_scale, nearness=nearness))
     h, w = frames[0].shape[:2]
     rows: list[dict] = []
     for t, frame in enumerate(frames):
@@ -122,7 +122,7 @@ def _detector(conn, model: str, s: int, threads: int, lp: redraw.LineParams) -> 
 
 def time_live(frames: list[np.ndarray], model: Path, s: int, k: int, sigma: float = 2.0, strength: float = 0.99, *,
               fps: float = 20.0, threads: int = 1, detector_threads: int = 3, warmup: int = 10, remember: int = 64,
-              motion_scale: int = 1,
+              motion_scale: int = 1, nearness: str = "map",
               lp: redraw.LineParams = redraw.LineParams()) -> list[dict]:
     """Rows, one per counted frame: ms (the frame's own path), behind_ms (how late the frame was started against
     its time at `fps`), handed (a detector result was handed over at this frame), age (its age in frames),
@@ -137,7 +137,7 @@ def time_live(frames: list[np.ndarray], model: Path, s: int, k: int, sigma: floa
     try:
         if conn.recv() != "ready":
             raise RuntimeError("the detector's process did not start")
-        st = steady.Steady(steady.SteadyParams(motion_scale=motion_scale), remember=remember)
+        st = steady.Steady(steady.SteadyParams(motion_scale=motion_scale, nearness=nearness), remember=remember)
         busy, last_start, sent_at = False, -k, 0.0
         start = time.perf_counter()
         for t, frame in enumerate(frames):

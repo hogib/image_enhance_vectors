@@ -311,15 +311,120 @@ static int resample_line(const double *p, int m, double spacing, double *s, doub
     return n;
 }
 
+/* Segments of lines sorted into square cells, for "is this point within `near` of a line". Each segment is listed
+ * in every cell its bounding box, widened by `near`, touches, so a point need only look in its own cell. */
+#define CELL 8.0
+typedef struct {
+    int cw, ch, nseg;
+    int *start, *item;          /* cell c's segments are item[start[c] .. start[c + 1]) */
+    double *seg;                /* ax, ay, bx, by */
+    double near2;
+} Grid;
+
+static int cell_of(double v, int n)
+{
+    return clampi((int)floor(v / CELL), 0, n - 1);
+}
+
+static void grid_free(Grid *g)
+{
+    free(g->start), free(g->item), free(g->seg);
+}
+
+/* xy: lines end to end, lens[l] points each (a line of one point has no segment). Returns 0, or -1: no memory. */
+static int grid_build(Grid *g, const double *xy, const int *lens, int nlines, double near, int w, int h)
+{
+    int total = 0;
+    for (int l = 0; l < nlines; l++)
+        total += lens[l] > 1 ? lens[l] - 1 : 0;
+    g->cw = (int)ceil(w / CELL), g->ch = (int)ceil(h / CELL), g->nseg = total, g->near2 = near * near;
+    if (g->cw < 1) g->cw = 1;
+    if (g->ch < 1) g->ch = 1;
+    const int cells = g->cw * g->ch;
+    g->start = calloc((size_t)cells + 2, sizeof(int)), g->seg = malloc(((size_t)total + 1) * 4 * sizeof(double));
+    g->item = NULL;
+    if (!g->start || !g->seg) {
+        grid_free(g);
+        return -1;
+    }
+    double *sg = g->seg;
+    for (int l = 0; l < nlines; xy += 2 * (size_t)lens[l], l++)
+        for (int i = 0; i + 1 < lens[l]; i++, sg += 4)
+            sg[0] = xy[2 * i], sg[1] = xy[2 * i + 1], sg[2] = xy[2 * i + 2], sg[3] = xy[2 * i + 3];
+    for (int pass = 0; pass < 2; pass++) {          /* count, then fill */
+        for (int k = 0; k < total; k++) {
+            const double *q = g->seg + 4 * (size_t)k;
+            const int x0 = cell_of(fmin(q[0], q[2]) - near, g->cw), x1 = cell_of(fmax(q[0], q[2]) + near, g->cw);
+            const int y0 = cell_of(fmin(q[1], q[3]) - near, g->ch), y1 = cell_of(fmax(q[1], q[3]) + near, g->ch);
+            for (int y = y0; y <= y1; y++)
+                for (int x = x0; x <= x1; x++) {
+                    if (pass == 0)
+                        g->start[y * g->cw + x + 2]++;
+                    else
+                        g->item[g->start[y * g->cw + x + 1]++] = k;
+                }
+        }
+        if (pass == 0) {
+            for (int c2 = 0; c2 < cells; c2++)
+                g->start[c2 + 2] += g->start[c2 + 1];
+            g->item = malloc(((size_t)g->start[cells + 1] + 1) * sizeof(int));
+            if (!g->item) {
+                grid_free(g);
+                return -1;
+            }
+        }
+    }
+    return 0;
+}
+
+/* Is (px, py) within `near` of a segment? The arithmetic and its order are steady.near_lines' ("python"). */
+static int grid_near(const Grid *g, double px, double py)
+{
+    const int c = cell_of(py, g->ch) * g->cw + cell_of(px, g->cw);
+    for (int k = g->start[c]; k < g->start[c + 1]; k++) {
+        const double *q = g->seg + 4 * (size_t)g->item[k];
+        const double abx = q[2] - q[0], aby = q[3] - q[1], den = abx * abx + aby * aby;
+        double t = den > 0 ? ((px - q[0]) * abx + (py - q[1]) * aby) / den : 0;
+        t = t < 0 ? 0 : (t > 1 ? 1 : t);
+        const double dx = px - (q[0] + t * abx), dy = py - (q[1] + t * aby);
+        if (dx * dx + dy * dy <= g->near2)
+            return 1;
+    }
+    return 0;
+}
+
+/* out[i] = 1 where point i (pts: (x, y) pairs) lies within `near` of one of the lines (xy end to end, lens[l]
+ * points each), 0 elsewhere; w, h: the picture, for the cells only. Returns 0, or -1: no memory. */
+int redraw_near_points(const double *pts, int npts, const double *xy, const int *lens, int nlines, double near, int w,
+                       int h, unsigned char *out)
+{
+    Grid g;
+    if (grid_build(&g, xy, lens, nlines, near, w, h) != 0)
+        return -1;
+    for (int i = 0; i < npts; i++)
+        out[i] = (unsigned char)grid_near(&g, pts[2 * i], pts[2 * i + 1]);
+    grid_free(&g);
+    return 0;
+}
+
+static int is_free(const double *p, const float *near_map, const Grid *g, int h, int w, double near)
+{
+    if (g)
+        return !grid_near(g, p[0], p[1]);
+    const int j = clampi((int)floor(p[0]), 0, w - 1), i = clampi((int)floor(p[1]), 0, h - 1);
+    return near_map[(size_t)i * w + j] > (float)near;
+}
+
 /* The stretches of detected lines that no tracked line covers (steady, a detector frame): each line (lens[l]
  * points of xy, end to end) is resampled to points a pixel apart; the runs of those farther than `near` from a
- * tracked line (near_map: h x w, the distance to the nearest) are resampled `spacing` apart, and those of two
- * points or more are written end to end to out, their point counts to out_lens.
+ * tracked line (near_map: h x w, the distance to the nearest; or, with g, by the tracked lines' segments) are
+ * resampled `spacing` apart, and those of two points or more are written end to end to out, their point counts to
+ * out_lens.
  * Returns the number of stretches and sets *n_points to their points; if either is more than the room given
  * (cap_lines, cap_points) the output is incomplete and the caller asks again with more. -1: no memory. */
-int redraw_free_stretches(const double *xy, const int *lens, int nlines, const float *near_map, int h, int w,
-                          double near, double spacing, double *out, int cap_points, int *out_lens, int cap_lines,
-                          int *n_points)
+static int free_stretches(const double *xy, const int *lens, int nlines, const float *near_map, const Grid *g, int h,
+                          int w, double near, double spacing, double *out, int cap_points, int *out_lens,
+                          int cap_lines, int *n_points)
 {
     int room = 0, nl = 0, np = 0, fail = 0;
     double *pts = NULL, *s = NULL;
@@ -343,17 +448,13 @@ int redraw_free_stretches(const double *xy, const int *lens, int nlines, const f
         }
         n1 = resample_line(xy, m, 1.0, s, pts, room);
         for (int a = 0; a < n1;) {
-            int j = clampi((int)floor(pts[2 * a]), 0, w - 1), i = clampi((int)floor(pts[2 * a + 1]), 0, h - 1);
-            if (!(near_map[(size_t)i * w + j] > (float)near)) {
+            if (!is_free(pts + 2 * a, near_map, g, h, w, near)) {
                 a++;
                 continue;
             }
             int b = a + 1;
-            for (; b < n1; b++) {
-                j = clampi((int)floor(pts[2 * b]), 0, w - 1), i = clampi((int)floor(pts[2 * b + 1]), 0, h - 1);
-                if (!(near_map[(size_t)i * w + j] > (float)near))
-                    break;
-            }
+            while (b < n1 && is_free(pts + 2 * b, near_map, g, h, w, near))
+                b++;
             const int left = nl < cap_lines ? cap_points - np : 0;
             const int n = resample_line(pts + 2 * a, b - a, spacing, s, out + 2 * (size_t)(left > 0 ? np : 0),
                                         left > 0 ? left : 0);
@@ -368,6 +469,28 @@ int redraw_free_stretches(const double *xy, const int *lens, int nlines, const f
     free(pts), free(s);
     *n_points = np;
     return fail ? -1 : nl;
+}
+
+int redraw_free_stretches(const double *xy, const int *lens, int nlines, const float *near_map, int h, int w,
+                          double near, double spacing, double *out, int cap_points, int *out_lens, int cap_lines,
+                          int *n_points)
+{
+    return free_stretches(xy, lens, nlines, near_map, NULL, h, w, near, spacing, out, cap_points, out_lens, cap_lines,
+                          n_points);
+}
+
+/* The same with "near a tracked line" by geometry: txy, tlens, ntracked are the tracked lines end to end. */
+int redraw_free_stretches_geo(const double *xy, const int *lens, int nlines, const double *txy, const int *tlens,
+                              int ntracked, int h, int w, double near, double spacing, double *out, int cap_points,
+                              int *out_lens, int cap_lines, int *n_points)
+{
+    Grid g;
+    if (grid_build(&g, txy, tlens, ntracked, near, w, h) != 0)
+        return -1;
+    const int n = free_stretches(xy, lens, nlines, NULL, &g, h, w, near, spacing, out, cap_points, out_lens, cap_lines,
+                                 n_points);
+    grid_free(&g);
+    return n;
 }
 
 static void note_end(const double *head, const double *tail, double *tip, double *dir)

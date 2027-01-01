@@ -66,6 +66,13 @@ def lib():
         _lib.redraw_free_stretches.restype = ctypes.c_int
         _lib.redraw_free_stretches.argtypes = [_f64, _i32, ctypes.c_int, _f32, ctypes.c_int, ctypes.c_int, d, d, _f64,
                                                ctypes.c_int, _i32, ctypes.c_int, ctypes.POINTER(ctypes.c_int)]
+        _lib.redraw_free_stretches_geo.restype = ctypes.c_int
+        _lib.redraw_free_stretches_geo.argtypes = [_f64, _i32, ctypes.c_int, _f64, _i32, ctypes.c_int, ctypes.c_int,
+                                                   ctypes.c_int, d, d, _f64, ctypes.c_int, _i32, ctypes.c_int,
+                                                   ctypes.POINTER(ctypes.c_int)]
+        _lib.redraw_near_points.restype = ctypes.c_int
+        _lib.redraw_near_points.argtypes = [_f64, ctypes.c_int, _f64, _i32, ctypes.c_int, d, ctypes.c_int,
+                                            ctypes.c_int, _u8]
         _lib.redraw_join.restype = ctypes.c_int
         _lib.redraw_join.argtypes = [_f64, _f64, ctypes.c_int, _f64, _i32, ctypes.c_int, d, d, ctypes.c_int, _i32, _i32]
     return _lib
@@ -79,19 +86,35 @@ def mean_along(values: np.ndarray, lens: np.ndarray, size: int) -> np.ndarray:
     return out
 
 
-def free_stretches(xy: np.ndarray, lens: np.ndarray, near_map: np.ndarray, near: float,
-                   spacing: float) -> tuple[np.ndarray, np.ndarray]:
+def near_points(pts: np.ndarray, xy: np.ndarray, lens: np.ndarray, near: float, w: int, h: int) -> np.ndarray:
+    """redraw_near_points: which of `pts` lie within `near` of the lines `xy` laid end to end (`lens` points each)."""
+    out = np.empty(len(pts), np.uint8)
+    if lib().redraw_near_points(np.ascontiguousarray(pts, np.float64), len(pts), np.ascontiguousarray(xy, np.float64),
+                                np.ascontiguousarray(lens, np.int32), len(lens), near, w, h, out) != 0:
+        raise MemoryError("redraw_near_points")
+    return out.astype(bool)
+
+
+def free_stretches(xy: np.ndarray, lens: np.ndarray, near_map, near: float, spacing: float,
+                   size: tuple | None = None) -> tuple[np.ndarray, np.ndarray]:
     """redraw_free_stretches: of the lines `xy` laid end to end (`lens` points each), the stretches farther than
-    `near` from a tracked line (`near_map`: the distance to the nearest), resampled `spacing` apart: their points
-    end to end, and each one's point count."""
-    h, w = near_map.shape
+    `near` from a tracked line, resampled `spacing` apart: their points end to end, and each one's point count.
+    `near_map`: the distance to the nearest tracked line at every pixel; or the tracked lines themselves, (points
+    end to end, point counts), with `size` = (w, h) of the picture (redraw_free_stretches_geo)."""
     xy, lens = np.ascontiguousarray(xy, np.float64), np.ascontiguousarray(lens, np.int32)
-    near_map = np.ascontiguousarray(near_map, np.float32)
+    if isinstance(near_map, tuple):
+        txy, tlens = np.ascontiguousarray(near_map[0], np.float64), np.ascontiguousarray(near_map[1], np.int32)
+        w, h = size
+        call = lambda *room: lib().redraw_free_stretches_geo(xy, lens, len(lens), txy, tlens, len(tlens), h, w, near,
+                                                             spacing, *room)
+    else:
+        h, w = near_map.shape
+        near_map = np.ascontiguousarray(near_map, np.float32)
+        call = lambda *room: lib().redraw_free_stretches(xy, lens, len(lens), near_map, h, w, near, spacing, *room)
     points, lines, used = 2 * len(xy) + 64, len(xy) + 16, ctypes.c_int(0)
     while True:
         out, out_lens = np.empty((points, 2)), np.empty(lines, np.int32)
-        n = lib().redraw_free_stretches(xy, lens, len(lens), near_map, h, w, near, spacing, out, points, out_lens,
-                                        lines, ctypes.byref(used))
+        n = call(out, points, out_lens, lines, ctypes.byref(used))
         if n < 0:
             raise MemoryError("redraw_free_stretches")
         if n <= lines and used.value <= points:

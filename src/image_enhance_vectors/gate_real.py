@@ -14,7 +14,9 @@ On a stretch of real video every method takes the eeye-corrected frames and retu
    steady takes after that :mN, steady.SteadyParams.misses: detector runs in a row that must miss a point before
    it loses support; 1 if left out; then :dN, the detector's lines handed to the tracker N frames late (as from
    a detector running beside the frames; 0 if left out); then :motionN, the motion between frames fitted on
-   the picture at 1/N (steady.SteadyParams.motion_scale; 1 if left out); and last of all :canvas, the warp from the lines drawn on a canvas 3 times
+   the picture at 1/N (steady.SteadyParams.motion_scale; 1 if left out); then :geo, nearness to a line by
+   geometry where detector lines are handed over (steady.SteadyParams.nearness; the distance maps if left out);
+   and last of all :canvas, the warp from the lines drawn on a canvas 3 times
    finer (redraw.warp_to_edges), or :direct, the warp from the line points themselves (redraw.warp_to_lines).
    Direct if left out, since 2027-01-01; before that, and in every run up to 2027-01-01-gate2-real-confirmed,
    a steady spec with neither meant the canvas)
@@ -80,9 +82,11 @@ class Method:
                 return Method(spec, kind, tuple(float(x) for x in rest))
             if kind == "cannywarp" and len(rest) == 4:
                 return Method(spec, kind, tuple(float(x) for x in rest))
-            finder, misses, direct, delay, motion = "hysteresis", 1, True, 0, 1
+            finder, misses, direct, delay, motion, nearness = "hysteresis", 1, True, 0, 1, "map"
             if kind == "steady" and rest and rest[-1] in ("direct", "canvas"):
                 direct, rest = rest[-1] == "direct", rest[:-1]
+            if kind == "steady" and rest and rest[-1] == "geo":
+                nearness, rest = "geometry", rest[:-1]
             if kind == "steady" and rest and rest[-1][:6] == "motion" and rest[-1][6:].isdigit() \
                     and int(rest[-1][6:]) >= 1:
                 motion, rest = int(rest[-1][6:]), rest[:-1]
@@ -96,7 +100,7 @@ class Method:
                 return Method(spec, kind, (rest[0], int(rest[1]), float(rest[2]), float(rest[3]), finder))
             if kind == "steady" and len(rest) == 5 and int(rest[2]) >= 1:
                 return Method(spec, kind, (rest[0], int(rest[1]), int(rest[2]), float(rest[3]), float(rest[4]),
-                                           finder, misses, direct, delay, motion))
+                                           finder, misses, direct, delay, motion, nearness))
         except ValueError:
             pass
         raise ValueError(f"cannot read method '{spec}' (see gate_real.py for the forms)")
@@ -133,7 +137,7 @@ class Runner:
         self.info: dict = {}
         self.canvas: np.ndarray | None = None      # the edge points the last frame was warped toward (None: no warp)
         self.held: np.ndarray | None = None        # steady only: every tracked line, pulling or not
-        self.steady = steady.Steady(steady.SteadyParams(misses=m.args[6], motion_scale=m.args[9]),
+        self.steady = steady.Steady(steady.SteadyParams(misses=m.args[6], motion_scale=m.args[9], nearness=m.args[10]),
                                     remember=m.args[8]) \
             if m.kind == "steady" else None
         self.pending: deque = deque()              # steady: (frame, lines) the detector has not handed over yet

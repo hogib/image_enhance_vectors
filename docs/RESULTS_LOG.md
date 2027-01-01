@@ -1367,3 +1367,48 @@ before they are resampled, so doing it earlier would change the numbers, and in 
     mean, 53 at the 95th centile, 10 % over 50 ms (unchanged: 38.9, 53, 13 %).
 - **What is still over:** one ordinary frame in ten runs past 50 ms with the detector working beside it (32 ms
   alone), and a hand-over frame is at 52. In the hand-over the two distance transforms are about 10 ms (step 4c).
+
+## 2027-01-01: gate 5, native port step 4c: nearness to a line by geometry (`:geo`): a hand-over frame 52 to 40 ms on the Pi 4, about 2 points of line recall lost on the seabed dev set; not the default
+
+`steady.SteadyParams.nearness = "geometry"` (spec field `:geo`, `time-redraw --nearness geometry`; default "map"):
+where detector lines are handed over, "within `near` of a line" is the distance from the point to the lines'
+segments (`steady.near_lines`; in C `redraw_near_points` and `redraw_free_stretches_geo`, segments sorted into
+8-pixel cells, the same answers as the Python reference, tested) and not a look-up in a distance transform of the
+lines drawn on the picture. The two are not the same at the threshold: the map measures between pixel centres
+with OpenCV's 3 x 3 approximation, the geometry is exact.
+
+**Time, Pi 4, 1/2 every 10, half-size motion** (runs `2027-01-01-time-redraw-pi4-geo-t4`, `-geo-live`, from
+`614cbf0` with the change uncommitted; maps, step 4b, in brackets):
+
+- serial: the tracker's rest on a detector frame 9.5 ms (22.1);
+- live: the 29 frames with a hand-over 39.7 ms mean, 59.5 at most (51.8, 71); the other frames 37.9 (37.9); all
+  frames 38.1 mean, 54.2 at the 95th centile, 11 % over 50 ms (39.3, 54.6, 14 %); 20.0 frames a second both.
+
+**Scores** (runs `2027-01-01-seabed-redraw-geo`, `2027-01-01-gate2-real-geo`; udap2, IEV_NATIVE=1, dev data):
+
+| set | delay | nearness | line P | line R | held P | width × | offset px | flicker × |
+|---|---|---|---|---|---|---|---|---|
+| seabed | 0 | map | 0.658 | 0.822 | 0.335 | 0.494 | 0.673 | 1.003 |
+| seabed | 0 | geometry | 0.654 | 0.803 | 0.414 | 0.498 | 0.678 | 1.004 |
+| seabed | 5 | map | 0.659 | 0.777 | 0.333 | 0.520 | 0.688 | 1.003 |
+| seabed | 5 | geometry | 0.654 | 0.757 | 0.411 | 0.525 | 0.692 | 1.003 |
+| seabed | 10 | map | 0.648 | 0.710 | 0.407 | 0.558 | 0.696 | 1.003 |
+| seabed | 10 | geometry | 0.644 | 0.691 | 0.454 | 0.566 | 0.699 | 1.003 |
+
+| set | delay | nearness | width at lines × | flicker × | matches 1 apart × | 5 apart × | 20 apart × |
+|---|---|---|---|---|---|---|---|
+| real | 0 | map | 0.850 | 1.013 | 0.981 | 0.955 | 0.905 |
+| real | 0 | geometry | 0.852 | 1.013 | 0.981 | 0.936 | 0.905 |
+| real | 5 | map | 0.869 | 1.011 | 0.983 | 0.930 | 0.886 |
+| real | 5 | geometry | 0.869 | 1.011 | 0.983 | 0.926 | 0.882 |
+| real | 10 | map | 0.886 | 1.010 | 0.985 | 0.938 | 0.886 |
+| real | 10 | geometry | 0.888 | 1.010 | 0.982 | 0.935 | 0.887 |
+
+- **Geometry is a little stricter and loses coverage on the seabed set:** line recall 2 points lower at every
+  delay, precision 0.4 lower, edges 0.004 to 0.008 wider; held precision higher (0.08 on time). On real video
+  the width is 0 to 0.002 wider and nothing else moves beyond the noise below.
+- **The map rows repeat the half-size-motion entry** (same settings, hand-over now in C) in every column but
+  one: matches 20 apart on time are 0.905 here and were 0.886 there, with weights differing by 1e-5 at most. So
+  that column moves by 0.02 on nothing; the 0.886 "in every half-size row" of the earlier entry was not a finding.
+  Matches 5 apart (0.955 against 0.936 here) are likely no steadier.
+- **Not made the default.** It takes 12 ms off one frame in ten and does not change the frames a second reached.

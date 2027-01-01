@@ -344,10 +344,10 @@ def test_the_native_mean_along_lines_is_scipys_to_the_last_bit():
 
 @pytest.mark.parametrize("impl", ["0", pytest.param("1", marks=pytest.mark.skipif(not steady.native.built(),
                                                                                     reason="make -C native"))])
-@pytest.mark.parametrize("misses", [1, 2])
-def test_late_lines_handed_to_all_lines_at_once_give_the_line_by_line_numbers(impl, misses, monkeypatch):
+@pytest.mark.parametrize("misses,nearness", [(1, "map"), (2, "map"), (1, "geometry"), (2, "geometry")])
+def test_late_lines_handed_to_all_lines_at_once_give_the_line_by_line_numbers(impl, misses, nearness, monkeypatch):
     monkeypatch.setenv("IEV_NATIVE", impl)
-    sp = steady.SteadyParams(misses=misses)
+    sp = steady.SteadyParams(misses=misses, nearness=nearness)
     a, b = steady.Steady(sp, remember=6, together=True), steady.Steady(sp, remember=6, together=False)
     rng = np.random.default_rng(11)
     joined = born = 0
@@ -401,3 +401,31 @@ def test_the_native_measure_of_short_lines_agrees_with_the_python_one_to_roundin
     off = np.abs(np.concatenate([a[0] - b[0] for a, b in zip(py, c)]))
     assert (off < 1e-3).mean() > 0.8 and off.max() < 0.51
     assert max(a[1].max() for a in py) > 0.5
+
+
+@pytest.mark.skipif(not steady.native.built(), reason="make -C native")
+def test_near_a_line_by_geometry_is_the_same_in_c_and_in_python_and_is_the_true_distance():
+    rng = np.random.default_rng(14)
+    lines = [np.cumsum(rng.normal(1.0, 1.2, (int(n), 2)), axis=0) + rng.uniform(-10, 120, 2)
+             for n in [1, 2, 40, 1, 60, 3, 25]] + [np.array([[30.0, 30.0], [30.0, 30.0], [70.0, 30.0]])]
+    xy, lens = np.concatenate(lines), np.array([len(line) for line in lines])
+    points = rng.uniform([-20, -20], [180, 140], (4000, 2))
+    points = np.vstack([points, [[50.0, 33.0], [50.0, 33.0000001], [73.0, 30.0], [72.0, 32.5], [30.0, 27.0]]])
+    py = steady.near_lines(points, xy, lens, 3.0, (160, 120), "python")
+    c = steady.near_lines(points, xy, lens, 3.0, (160, 120), "native")
+    assert np.array_equal(py, c) and 100 < py.sum() < len(py) - 100
+    for impl in ("python", "native"):                    # against the last line alone: a stretch from (30, 30) to (70, 30)
+        alone = steady.near_lines(points[-5:], lines[-1], np.array([3]), 3.0, (160, 120), impl)
+        assert alone.tolist() == [True, False, True, False, True]
+    assert not steady.near_lines(points, np.zeros((0, 2)), np.zeros(0, int), 3.0, (160, 120), "python").any()
+    assert not steady.near_lines(points, np.zeros((0, 2)), np.zeros(0, int), 3.0, (160, 120), "native").any()
+    assert not steady.near_lines(points, lines[0], np.array([1]), 3.0, (160, 120), "native").any()   # one point: no segment
+
+
+def test_geometry_and_the_distance_maps_agree_away_from_the_threshold():
+    a, b = steady.Steady(steady.SteadyParams(nearness="geometry")), steady.Steady(steady.SteadyParams())
+    for t in range(30):
+        for st in (a, b):
+            st.step(_passing(t), [_vline(175.0 - 3 * t)] if t % 5 == 0 else None)
+    assert len(a.tracks) == len(b.tracks) == 1
+    assert np.array_equal(a.tracks[0].xy, b.tracks[0].xy) and np.array_equal(a.tracks[0].gain, b.tracks[0].gain)
