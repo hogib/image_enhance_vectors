@@ -991,3 +991,23 @@ when the tree was dirty, `uncommitted.patch`. Entries are drafted by Claude (Opu
 - **What 20 frames per second would need:** the warp and the measurement each cut about tenfold, the detector
   frame's work moved off the frame's path (another core, results arriving late), and the tracker's bookkeeping
   in native code. Hypothesis 4 fails as the code stands, by a factor of 9 at the cheapest setting measured.
+- **Inside the two big stages** (one-off script kept in `runs/2027-01-01-time-redraw-pi4-parts/`; Pi 4, network at
+  1/2 every 10th frame, 110 frames; the copy of the warp it times gives the same picture as the package's, checked
+  on every frame). The warp, ms per frame with 4 threads (1 thread the same but the last line, 18):
+
+  | step | ms |
+  |---|---|
+  | distance transform with labels over the whole picture on the 3× grid | 108 |
+  | table of nearest edge points | 31 |
+  | picking pixel centres and looking up the nearest point | 16 |
+  | direction to the edge | 16 |
+  | displacement | 12 |
+  | map arrays | 7 |
+  | remap (cubic, colour) | 5 |
+
+  The warp moves 9.7 % of the picture's pixels; everything before the remap is computed for all of them, and on a
+  grid nine times as large. The measurement is 108 calls per frame of 24 points each at 1.26 ms a call (53 µs a
+  point): it is the cost of calling about 25 array routines on short arrays, not of the arithmetic.
+- **So the factor of ten is there to be had** without changing what is computed: the warp only in the band around
+  the lines (nearest line point found from the line points directly, no whole-picture transform), and the
+  measurement for all points in one pass. Neither has been written.
