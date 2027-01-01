@@ -410,11 +410,33 @@ Every point carries one of three labels through the pipeline: **measured**, **un
 ### Hypotheses (numeric thresholds are set after the first real-video numbers and before the freeze)
 
 1. With the detector every K frames, accuracy stays close to every frame, and flicker is several times lower.
-2. The redraw does not hurt matching or odometry against eeye alone, and beats unsharp masking and raw-Canny grid
-   warping on fidelity and steadiness.
+2. (Restated 2027-01-01, after the dev results below and before any freeze; the first wording, "the redraw does
+   not hurt matching or odometry against eeye alone", failed on dev.) The redraw's strength is a trade between
+   sharpening and feature matches, with a setting that sharpens at no cost in matches or flicker; at every
+   strength it beats unsharp masking and raw-Canny grid warping on fidelity and steadiness, and it adds no edges
+   that the sharp picture does not have.
 3. Bridged and unmeasured lines are wrong more often than measured ones, by a reported margin; lines the tracker
    keeps after their evidence is gone are counted separately.
 4. The whole pipeline holds 20 frames per second at 640×512 on the Pi 4.
+
+### Where the hypotheses stand on dev data, 2027-01-01 (results log, entries of 2026-12-31 and 2027-01-01)
+
+- **1:** holds on the seabed dev set and on AQUALOC dev, after a repair to the tracker's keep rule (a line the
+  network had stopped seeing never went). Network every 5th frame against every frame: line precision 0.596
+  against 0.592, recall 0.901 against 0.915, same width, offset, error, flicker and matches. "Flicker several
+  times lower" is against unsharp masking (1.03 against 1.96 times eeye), not against lines found fresh each
+  frame (1.14).
+- **2, as restated:** holds. Strength 0.25: edges 8 % narrower, flicker and matches level with eeye. Strength 0.99:
+  21 % narrower on AQUALOC, matches 0.95 (0.87 across 20 frames). Seabed set: width at true edges halved, offset
+  from the true edge smaller, the share of output edges present in the sharp reference level with eeye's (0.746
+  against 0.753; unsharp masking 0.377 to 0.570), error against the reference slightly below eeye's.
+- **3:** not tested; labels and bridges are not in the tracked redraw. Related finding: about 40 % of the pulling
+  line pixels are off a true outline, and 77 % of those are the network's own (it confirms them on that frame),
+  mostly on weak steps of the background texture. The picture measures do not show harm from them on this set.
+- **4:** not tested. 130 to 266 ms per frame on one udap2 core in Python.
+- **Half size** (network at 1/2 every 5th frame) sharpens less on real video (0.853 against 0.795) and loses
+  recall on the seabed set (0.843 against 0.901); allowing missed detector runs does not repair it (tried, not
+  taken).
 
 ### Order of work, with gates
 
@@ -433,10 +455,12 @@ Every point carries one of three labels through the pipeline: **measured**, **un
 - **Speed.** The tracker takes about 41 ms per frame on one server core in Python; a Pi 4 core is several times
   slower. Hypothesis 4 probably needs the tracker in native code. For a June deadline this is the item most likely
   to slip; the conference paper then states the measured rate.
-- **Parallax.** The tracker moves the whole picture as one similarity; real seabed has depth. Whether the per-point
-  re-measurement absorbs it is untested.
+- **Parallax.** The tracker moves the whole picture as one similarity; real seabed has depth. On the seabed dev set
+  (parallax strength up to 0.19) it is not a source of wrong lines: under 0.5 % of the points beside a true edge
+  are next to an object with parallax. Untested on real footage with strong relief.
 - **Hypothesis 2 may fail:** one paper read (Summers, Jones, Seale 2025) found sharpening made underwater feature
   matching worse.
-- **Open:** scoring TEED on the first synthetic set. The run of 2026-12-26 was killed for memory on udap2 after
-  12 of 20 clips and nothing was saved. Claude's advice is to drop it (it would only add a score on the set that
-  misled us); not decided.
+- **Dropped, 2027-01-01 (user's decision):** scoring TEED on the first synthetic set. The run of 2026-12-26 was
+  killed for memory on udap2 after 12 of 20 clips and nothing was saved; it would only add a score on the set
+  that misled us. TEED stays the detector to ship in eeye (MIT) and is to be compared on the seabed set and on
+  real video when the licence question comes up.
