@@ -308,3 +308,35 @@ def test_the_motion_fitted_at_half_size_is_the_full_size_motion_to_a_fraction_of
     for t in range(13):
         late.step(_passing(t), [_vline(175.0 - 3 * 8)] if t == 12 else None, 4 if t == 12 else 0)
     assert abs(float(np.median(late.tracks[0].xy[:, 0])) - (175.0 - 3 * 12)) < 1.0
+
+
+@pytest.mark.parametrize("impl", ["0", pytest.param("1", marks=pytest.mark.skipif(not steady.native.built(),
+                                                                                    reason="make -C native"))])
+def test_the_bookkeeping_on_all_lines_at_once_gives_the_line_by_line_numbers(impl, monkeypatch):
+    monkeypatch.setenv("IEV_NATIVE", impl)
+    a, b = steady.Steady(remember=4, together=True), steady.Steady(remember=4, together=False)
+    rng = np.random.default_rng(8)
+    seen = 0
+    for t in range(40):                                  # the step passes through; lines come, go and double
+        g = _passing(t)
+        lines = None
+        if t % 5 == 0:
+            x = 175.0 - 3 * t
+            lines = [_vline(x), _vline(x + 1.5)[10:60], _vline(x - 40.0), rng.uniform([5, 5], [150, 110], (30, 2))]
+        for st in (a, b):
+            st.step(g, lines)
+        assert [tr.ident for tr in a.tracks] == [tr.ident for tr in b.tracks] and a.stats == b.stats
+        for x, y in zip(a.tracks, b.tracks):
+            assert np.array_equal(x.xy, y.xy) and np.array_equal(x.weight, y.weight) and np.array_equal(x.gain, y.gain)
+            assert x.age == y.age and np.array_equal(x.missed, y.missed if y.missed is not None else 0 * x.missed)
+        seen = max(seen, len(a.tracks))
+    assert seen >= 2
+
+
+@pytest.mark.skipif(not steady.native.built(), reason="make -C native")
+def test_the_native_mean_along_lines_is_scipys_to_the_last_bit():
+    rng = np.random.default_rng(9)
+    lens = np.array([1, 2, 5, 14, 15, 16, 40, 3, 100])
+    values = rng.uniform(0, 1, lens.sum())
+    for size in (15, 6, 1):
+        assert np.array_equal(steady.mean_along(values, lens, size, "native"), steady.mean_along(values, lens, size, "python"))

@@ -1296,3 +1296,44 @@ full-size rows repeat the entry above):
 - **Where the 20 frames a second stand on the Pi 4:** a frame between detector runs fits the budget alone (48.5
   ms) and not with the detector working beside it (62 ms mean); the frames where a result is handed over take
   about 120 ms. Left on the frame path, ms: tracker bookkeeping 23, warp 11, motion 10, measure 4.
+
+## 2027-01-01: gate 5, what is left in the tracker on the Pi 4, measured before its port is designed
+
+Measurements only (nothing in the package changed). Pi 4, harbour 01 frames 1000 on, 1/2 every 10, warp and
+measurement in C, motion at half size.
+
+- **The tracker's step by profile** (`runs/2027-01-01-tracker-parts-pi4/`, one thread; the profiler inflates the
+  Python parts, so shares and not milliseconds): on a frame between detector runs the motion estimate is OpenCV's
+  two calls (corners, following), the measurement two C calls, and the rest is loops over the lines in Python:
+  dropping doubles (one `polylines` and one look-up per line, about 50 lines) and the step's own per-line
+  trimming, support and fading. On a detector frame the additions are, in order: resampling each detected line and
+  stretch (113 calls), the join to line ends (52 calls), the two distance transforms over the whole picture that
+  say what is near a line, and the measurement of stretches shorter than 5 points, which still goes the Python way.
+- **The detector's threads hardly matter to the frame path** (live runs `2027-01-01-time-redraw-pi4-motion2-live`,
+  `-live-d2`, `-live-d1`): with 3, 2, 1 threads for the detector's process the frame path is 62, 60, 59 ms mean
+  (119, 118, 119 at the 95th centile) and the results are 275, 304, 404 ms old. So the live frame path's 60 ms
+  against 48.5 for a serial frame between detector runs is not the two fighting for cores: it is the frames where
+  a result is handed over (about 120 ms, one in ten) pulling the mean up.
+
+## 2027-01-01: gate 5, native port step 4a: the tracker's bookkeeping on all lines at once, same numbers: 19.9 frames a second live on the Pi 4
+
+`steady.Steady(together=True)`, the default: within a step the lines are laid end to end in one set of arrays, and
+cutting at the picture's border, the pull, the weight, the doubles look-up and (on frames without detector lines)
+support, fade and cutting faded ends are done on all of them at once. The mean along each line is
+`redraw_mean_along` in C (scipy's running sum, the same to the last bit; tested). `together=False` is the tracker
+line by line as before, kept as the reference. The detector frames' second half is still line by line (step 4b).
+
+- **Same numbers:** the tracker's state after each of 120 harbour 01 frames, detector every frame, every 5th,
+  every 10th, is equal number for number to the state recorded before the change, with the Python arithmetic and
+  with the C library; and `together` against line by line frame by frame likewise. A test holds the two together
+  on a scene with lines coming, going and doubling.
+- **Time, Pi 4, 1/2 every 10, warp and measurement in C, motion at half size** (runs
+  `2027-01-01-time-redraw-pi4-together-t4`, `-together-live`; from `dfafe44` with the change uncommitted; the
+  entry before last in brackets):
+  - serial: a frame between detector runs 32.4 ms, 43.7 at the 95th centile (48.5, 72.9); the tracker's own part
+    of it 6.9 ms (23); the mean 63.6 (77.4); a detector frame 344 (337);
+  - live, detector in its own process on 3 threads: the frame path 46.6 ms mean (62), 112 at the 95th centile
+    (119), 22 % of frames over 50 ms (59 %), **19.9 frames a second reached** (16.0), results 276 ms and 6 to 8
+    frames old.
+- **What is still over:** the frames where a result is handed over (one in ten at this setting), about 110 ms.
+  That is step 4b.

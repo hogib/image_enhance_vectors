@@ -165,18 +165,25 @@ def measure_all(gray: np.ndarray, lines: list[np.ndarray], sp: SteadyParams, imp
         return out
     lens = np.array([len(lines[i]) for i in long])
     start = np.concatenate([[0], np.cumsum(lens)[:-1]])
-    xy = np.concatenate([lines[i] for i in long]).astype(np.float64)
+    offset, weight, n = measure_end_to_end(gray, np.concatenate([lines[i] for i in long]), lens, sp, impl)
+    for i, a, m in zip(long, start, lens):
+        out[i] = (offset[a:a + m], weight[a:a + m], n[a:a + m])
+    return out
+
+
+def measure_end_to_end(gray: np.ndarray, xy: np.ndarray, lens: np.ndarray, sp: SteadyParams,
+                       impl: str | None = None) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """`measure_all` for lines already laid end to end (`lens` points each, every line at least max(along, 3)
+    points): offset, weight and normals, end to end."""
+    xy = xy.astype(np.float64)
+    start = np.concatenate([[0], np.cumsum(lens)[:-1]])
     if (impl or native.choice()) == "native":
-        offset, weight, n = native.measure(gray, xy, lens, sp.reach, sp.band, sp.along, sp.h_min, sp.h_full,
-                                           sp.w_sharp, sp.w_ramp)
-        for i, a, m in zip(long, start, lens):
-            out[i] = (offset[a:a + m], weight[a:a + m], n[a:a + m])
-        return out
+        return native.measure(gray, xy, lens, sp.reach, sp.band, sp.along, sp.h_min, sp.h_full, sp.w_sharp, sp.w_ramp)
     idx = np.arange(len(xy))
     first, last = np.repeat(start, lens), np.repeat(start + lens - 1, lens)
-    of_padded = np.repeat(np.arange(len(long)), lens + 2 * _PAD)
+    of_padded = np.repeat(np.arange(len(lens)), lens + 2 * _PAD)
     take = np.clip(np.arange(len(of_padded)) - _PAD * (2 * of_padded + 1), start[of_padded], (start + lens - 1)[of_padded])
-    back = idx + _PAD * (2 * np.repeat(np.arange(len(long)), lens) + 1)
+    back = idx + _PAD * (2 * np.repeat(np.arange(len(lens)), lens) + 1)
     along = lambda a, f: f(a[take])[back]          # a filter along each line, on all lines at once
 
     g = along(xy, lambda a: gaussian_filter1d(a, 1.5, axis=0, mode="nearest"))
@@ -194,9 +201,26 @@ def measure_all(gray: np.ndarray, lines: list[np.ndarray], sp: SteadyParams, imp
     smooth = lambda a: gaussian_filter1d(a, 2.0, mode="nearest")
     weight = along(weight, smooth)
     offset = along(np.where(weight > 0, offset, 0.0), smooth)
-    for i, a, m in zip(long, start, lens):
-        out[i] = (offset[a:a + m], weight[a:a + m], n[a:a + m])
+    return offset, weight, n
+
+
+def mean_along(values: np.ndarray, lens: np.ndarray, size: int, impl: str | None = None) -> np.ndarray:
+    """The mean over `size` neighbours along each of the lines laid end to end (a shorter line: over its length),
+    end values repeated: uniform_filter1d line by line ("python"), or the same additions in C ("native")."""
+    if (impl or native.choice()) == "native":
+        return native.mean_along(values, lens, size)
+    out, a = np.empty(len(values)), 0
+    for m in lens:
+        out[a:a + m] = uniform_filter1d(values[a:a + m].astype(np.float64), min(size, m), mode="nearest")
+        a += m
     return out
+
+
+def _true_span(mask: np.ndarray, start: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """For lines laid end to end: the positions of each line's first and last True (last < first: none)."""
+    idx = np.arange(len(mask))
+    return (np.minimum.reduceat(np.where(mask, idx, len(mask)), start),
+            np.maximum.reduceat(np.where(mask, idx, -1), start))
 
 
 def _near_map(lines: list[np.ndarray], w: int, h: int) -> np.ndarray:
@@ -217,8 +241,11 @@ def _at(m: np.ndarray, xy: np.ndarray) -> np.ndarray:
 class Steady:
     """The tracked lines of a video. Call `step` once per frame, in order."""
 
-    def __init__(self, sp: SteadyParams = SteadyParams(), remember: int = 0):
-        """`remember`: the oldest detector result `step` will be given, in frames (0: always the current frame's)."""
+    def __init__(self, sp: SteadyParams = SteadyParams(), remember: int = 0, together: bool = True):
+        """`remember`: the oldest detector result `step` will be given, in frames (0: always the current frame's).
+        `together`: the per-frame bookkeeping is done on all lines at once, laid end to end (False: line by line,
+        as first written and kept as the reference: the same numbers)."""
+        self.together = together
         self.sp = sp
         self.motions: deque = deque(maxlen=max(int(remember), 1))   # pixel-index 2x3 per frame, newest last
         self.remember = int(remember)
@@ -359,6 +386,12 @@ class Steady:
         h, w = frame_gray.shape
         gray = frame_gray.astype(np.float32)
         self._move(frame_gray)
+        if self.together and self.tracks:
+            state = self._update_together(gray, w, h)
+            if detected is None:
+                return self._fade_together(state, frame_gray)
+            self.tracks = self._apart(state)
+            return self._support_and_fade(frame_gray, gray, detected, age)
         kept = []
         for tr in self.tracks:
             inside = (tr.xy[:, 0] > 1) & (tr.xy[:, 0] < w - 1) & (tr.xy[:, 1] > 1) & (tr.xy[:, 1] < h - 1)
@@ -379,6 +412,100 @@ class Steady:
         for tr, (_, measured, _) in zip(kept, measure_all(gray, [tr.xy for tr in kept], sp)):
             tr.weight = tr.weight + (measured - tr.weight) / sp.weight_frames
         self.tracks = self._without_doubles(kept, w, h)
+        return self._support_and_fade(frame_gray, gray, detected, age)
+
+    def _update_together(self, gray: np.ndarray, w: int, h: int) -> dict:
+        """The first half of a step on all lines at once: points outside the picture cut, the pull to the measured
+        step, the weight, doubles dropped. Returns the lines laid end to end."""
+        sp, tracks = self.sp, self.tracks
+        lens = np.array([len(tr.xy) for tr in tracks])
+        xy = np.concatenate([tr.xy for tr in tracks])
+        weight, gain = np.concatenate([tr.weight for tr in tracks]), np.concatenate([tr.gain for tr in tracks])
+        missed = np.concatenate([tr.missed if tr.missed is not None else np.zeros(len(tr.xy), np.int32)
+                                 for tr in tracks])
+
+        def cut(keep_line, first, last):             # keep of each kept line its points first..last
+            nonlocal tracks, lens, xy, weight, gain, missed
+            idx, line = np.arange(len(xy)), np.repeat(np.arange(len(lens)), lens)
+            keep = keep_line[line] & (idx >= first[line]) & (idx <= last[line])
+            xy, weight, gain, missed = xy[keep], weight[keep], gain[keep], missed[keep]
+            tracks = [tr for tr, k in zip(tracks, keep_line) if k]
+            lens = (last - first + 1)[keep_line]
+
+        start = np.concatenate([[0], np.cumsum(lens)[:-1]])
+        inside = (xy[:, 0] > 1) & (xy[:, 0] < w - 1) & (xy[:, 1] > 1) & (xy[:, 1] < h - 1)
+        first, last = _true_span(inside, start)
+        cut(np.add.reduceat(inside.astype(np.intp), start) >= sp.min_points, first, last)
+        if len(lens):
+            if lens.min() >= max(sp.along, 3):
+                measured = lambda: measure_end_to_end(gray, xy, lens, sp)
+            else:
+                def measured():
+                    a = np.concatenate([[0], np.cumsum(lens)])
+                    parts = measure_all(gray, [xy[i:j] for i, j in zip(a[:-1], a[1:])], sp)
+                    return tuple(np.concatenate([p[k] for p in parts]) for k in range(3))
+            offset, _, across = measured()
+            xy = xy + across * (sp.pull * offset)[:, None]
+            weight = weight + (measured()[1] - weight) / sp.weight_frames
+        if len(lens) >= 2:                           # _without_doubles, the look-up for all lines at once
+            order = sorted(range(len(lens)), key=lambda k: (tracks[k].age, -tracks[k].ident))
+            label = np.zeros((h, w), np.int32)
+            pts = np.round((xy - 0.5) * 16).astype(np.int32)
+            a = np.concatenate([[0], np.cumsum(lens)])
+            rank = np.empty(len(lens), np.int64)
+            for r, k in enumerate(order, 1):
+                cv2.polylines(label, [pts[a[k]:a[k + 1]].reshape(-1, 1, 2)], False, r, int(2 * sp.near) + 1,
+                              cv2.LINE_8, shift=4)
+                rank[k] = r
+            over = _at(label, xy) > np.repeat(rank, lens)
+            share = np.add.reduceat(over.astype(np.intp), a[:-1]) / lens
+            cut(share < sp.double, a[:-1], a[1:] - 1)
+        return {"tracks": tracks, "lens": lens, "xy": xy, "weight": weight, "gain": gain, "missed": missed}
+
+    @staticmethod
+    def _apart(state: dict) -> list[Track]:
+        """The lines laid end to end given back to their Track objects."""
+        a = 0
+        for tr, m in zip(state["tracks"], state["lens"].tolist()):
+            tr.xy, tr.weight, tr.gain = state["xy"][a:a + m], state["weight"][a:a + m], state["gain"][a:a + m]
+            tr.missed = state["missed"][a:a + m]
+            a += m
+        return state["tracks"]
+
+    def _fade_together(self, state: dict, frame_gray: np.ndarray) -> list[Track]:
+        """The second half of a step without detector lines, on all lines at once: support from the measured step,
+        the fade, faded ends cut."""
+        sp, lens = self.sp, state["lens"]
+        before = len(lens)
+        if before:
+            sup = mean_along(state["weight"].astype(np.float64), lens, sp.support_points) >= sp.weight_support
+            if sp.confirmed:
+                sup &= state["missed"] < sp.misses
+            gain = np.clip(np.round(state["gain"] * sp.ramp) + np.where(sup, 1, -1), 0, sp.ramp) / sp.ramp
+            start = np.concatenate([[0], np.cumsum(lens)[:-1]])
+            first, last = _true_span(gain > 0, start)
+            keep_line = last - first + 1 >= sp.min_points          # none alive: last < first
+            idx, line = np.arange(len(gain)), np.repeat(np.arange(before), lens)
+            keep = keep_line[line] & (idx >= first[line]) & (idx <= last[line])
+            for tr in state["tracks"]:
+                tr.age += 1
+                tr.sup = None
+            state = {"tracks": [tr for tr, k in zip(state["tracks"], keep_line) if k],
+                     "lens": (last - first + 1)[keep_line], "xy": state["xy"][keep], "weight": state["weight"][keep],
+                     "gain": gain[keep], "missed": state["missed"][keep]}
+        kept = self._apart(state)
+        self.stats.update(lines=len(kept), born=0, joined=0, dropped=before - len(kept),
+                          points=int(state["lens"].sum()))
+        self.tracks = kept
+        self.prev = frame_gray
+        return self.tracks
+
+    def _support_and_fade(self, frame_gray: np.ndarray, gray: np.ndarray, detected: list[np.ndarray] | None,
+                          age: int) -> list[Track]:
+        """The second half of a step, line by line: support (from the detector's lines if there are any), new
+        lines and joins, the fade."""
+        sp = self.sp
+        h, w = frame_gray.shape
         born = joined = 0
         size = lambda tr: min(sp.support_points, len(tr.xy))
         measured_support = lambda tr: uniform_filter1d(tr.weight.astype(np.float64), size(tr),

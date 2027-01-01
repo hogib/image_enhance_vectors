@@ -9,7 +9,8 @@ clock around each stage:
                    bridges, is not run since 2027-01-01: the tracker does not use them)
   track: motion    corners followed from the previous frame and one similarity fitted
   track: measure   brightness profiles across every tracked point (twice per frame, all lines in one pass)
-  track: doubles   lines lying along an older line dropped
+  track: doubles   lines lying along an older line dropped (counted apart only when the tracker works line by
+                   line; when it handles all lines at once, its default, this is part of track: rest)
   track: rest      support, births, joins, fades
   canvas           the tracked points drawn on the warp's fine grid (direct=False only)
   warp             the grid warp of the frame toward the lines: from the line points themselves
@@ -50,7 +51,7 @@ STAGES = ["gray", "detector", "lines: ridge", "lines: trace", "lines: fit", "lin
 _PATCHES = [(detect, "ridge", "lines: ridge"), (vectorize, "trace_chains", "lines: trace"),
             (redraw, "fit_chain", "lines: fit"), (redraw, "link", "lines: link"),
             (steady.Steady, "_move", "track: motion"), (steady, "measure", "track: measure"),
-            (steady, "measure_all", "track: measure"),
+            (steady, "measure_all", "track: measure"), (steady, "measure_end_to_end", "track: measure"),
             (steady.Steady, "_without_doubles", "track: doubles")]
 
 

@@ -131,6 +131,25 @@ static void gauss_line(const double *in, double *out, int m, int stride, double 
     }
 }
 
+/* The mean over `size` neighbouring values along each line (lens[l] values in line l, laid end to end), the end
+ * values repeated beyond a line's ends; a line shorter than `size` takes its own length as the size. This is
+ * scipy.ndimage.uniform_filter1d(line, min(size, len), mode="nearest"), in the same order of additions (a running
+ * sum), so the numbers are scipy's to the last bit. */
+void redraw_mean_along(const double *in, const int *lens, int nlines, int size, double *out)
+{
+    for (int l = 0; l < nlines; in += lens[l], out += lens[l], l++) {
+        const int m = lens[l], f = size < m ? size : m, left = f / 2;
+        double sum = 0;
+        for (int i = 0; i < f; i++)
+            sum += in[clampi(i - left, 0, m - 1)];
+        out[0] = sum / (double)f;
+        for (int i = 1; i < m; i++) {
+            sum += in[clampi(i - left + f - 1, 0, m - 1)] - in[clampi(i - left - 1, 0, m - 1)];
+            out[i] = sum / (double)f;
+        }
+    }
+}
+
 /* steady.measure for many lines at once: for each point, the offset along the normal to the steepest slope of the
  * brightness profile across the line, the weight of the step there, and the unit normal.
  *

@@ -61,7 +61,17 @@ def lib():
         _lib.redraw_measure.restype = ctypes.c_int
         _lib.redraw_measure.argtypes = [_f32, ctypes.c_int, ctypes.c_int, _f64, _i32, ctypes.c_int, d, d,
                                         ctypes.c_int, d, d, d, d, _f64, _f64, _f64]
+        _lib.redraw_mean_along.restype = None
+        _lib.redraw_mean_along.argtypes = [_f64, _i32, ctypes.c_int, ctypes.c_int, _f64]
     return _lib
+
+
+def mean_along(values: np.ndarray, lens: np.ndarray, size: int) -> np.ndarray:
+    """redraw_mean_along: scipy's uniform_filter1d(line, min(size, len), mode="nearest") for lines laid end to end."""
+    out = np.empty(len(values))
+    lib().redraw_mean_along(np.ascontiguousarray(values, np.float64), np.ascontiguousarray(lens, np.int32), len(lens),
+                            size, out)
+    return out
 
 
 def measure(gray: np.ndarray, xy: np.ndarray, lens: np.ndarray, reach: float, band: float, along: int, h_min: float,
