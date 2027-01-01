@@ -41,14 +41,16 @@ def test_method_specs_are_parsed_and_bad_ones_refused():
     assert gate_real.Method.parse("unsharp:2:1.5").args == (2.0, 1.5)
     assert gate_real.Method.parse("lines:pidinet-tiny-l:2:2.5:0.99").args == ("pidinet-tiny-l", 2, 2.5, 0.99, "hysteresis")
     assert gate_real.Method.parse("lines:teed:1:2:0.5:dynamic").args == ("teed", 1, 2.0, 0.5, "dynamic")
-    assert gate_real.Method.parse("steady:teed:2:5:2:0.99").args == ("teed", 2, 5, 2.0, 0.99, "hysteresis", 1, False)
-    assert gate_real.Method.parse("steady:teed:2:5:2:0.99:single").args[5:] == ("single", 1, False)
-    assert gate_real.Method.parse("steady:teed:2:5:2:0.99:m2").args[5:] == ("hysteresis", 2, False)
-    assert gate_real.Method.parse("steady:teed:2:5:2:0.99:dynamic:m3").args[5:] == ("dynamic", 3, False)
+    assert gate_real.Method.parse("steady:teed:2:5:2:0.99").args == ("teed", 2, 5, 2.0, 0.99, "hysteresis", 1, True)
+    assert gate_real.Method.parse("steady:teed:2:5:2:0.99:single").args[5:] == ("single", 1, True)
+    assert gate_real.Method.parse("steady:teed:2:5:2:0.99:m2").args[5:] == ("hysteresis", 2, True)
+    assert gate_real.Method.parse("steady:teed:2:5:2:0.99:dynamic:m3").args[5:] == ("dynamic", 3, True)
+    assert gate_real.Method.parse("steady:teed:2:5:2:0.99:canvas").args[5:] == ("hysteresis", 1, False)
+    assert gate_real.Method.parse("steady:teed:2:5:2:0.99:m2:canvas").args[5:] == ("hysteresis", 2, False)
     assert gate_real.Method.parse("steady:teed:2:5:2:0.99:direct").args[5:] == ("hysteresis", 1, True)
     assert gate_real.Method.parse("steady:teed:2:5:2:0.99:dynamic:m3:direct").args[5:] == ("dynamic", 3, True)
     for bad in ("unsharp:2", "warp:1:2", "lines:m:x:1:1", "eeye:1", "steady:m:2:0:2:1", "lines:m:1:2:1:direct",
-                "steady:m:2:5:2:1:direct:m2"):
+                "steady:m:2:5:2:1:direct:m2", "steady:m:2:5:2:1:canvas:direct"):
         with pytest.raises(ValueError):
             gate_real.Method.parse(bad)
 

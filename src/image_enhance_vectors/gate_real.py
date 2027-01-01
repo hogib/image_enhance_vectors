@@ -12,8 +12,10 @@ On a stretch of real video every method takes the eeye-corrected frames and retu
                                           pulls by how high a step is measured under it, lines fade in and out
   (lines and steady take a last field :hysteresis, :single or :dynamic, the line finder; hysteresis if left out.
    steady takes after that :mN, steady.SteadyParams.misses: detector runs in a row that must miss a point before
-   it loses support; 1 if left out; and last of all :direct, the warp from the line points themselves
-   (redraw.warp_to_lines) in place of the one from the canvas drawn on the finer grid)
+   it loses support; 1 if left out; and last of all :canvas, the warp from the lines drawn on a canvas 3 times
+   finer (redraw.warp_to_edges), or :direct, the warp from the line points themselves (redraw.warp_to_lines).
+   Direct if left out, since 2027-01-01; before that, and in every run up to 2027-01-01-gate2-real-confirmed,
+   a steady spec with neither meant the canvas)
 
 and is measured, per frame, by
   sharp_mean, sharp_p99   gradient magnitude of the output (mean and 99th percentile): how much sharper it is;
@@ -76,9 +78,9 @@ class Method:
                 return Method(spec, kind, tuple(float(x) for x in rest))
             if kind == "cannywarp" and len(rest) == 4:
                 return Method(spec, kind, tuple(float(x) for x in rest))
-            finder, misses, direct = "hysteresis", 1, False
-            if kind == "steady" and rest and rest[-1] == "direct":
-                direct, rest = True, rest[:-1]
+            finder, misses, direct = "hysteresis", 1, True
+            if kind == "steady" and rest and rest[-1] in ("direct", "canvas"):
+                direct, rest = rest[-1] == "direct", rest[:-1]
             if kind == "steady" and rest and rest[-1][:1] == "m" and rest[-1][1:].isdigit() and int(rest[-1][1:]) >= 1:
                 misses, rest = int(rest[-1][1:]), rest[:-1]
             if kind in ("lines", "steady") and rest and rest[-1] in FINDERS:

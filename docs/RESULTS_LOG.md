@@ -1088,3 +1088,39 @@ nearest point on them is found exactly. It is an option, the last field `:direct
 - **What is left at the cheapest setting** (149 ms, 3 times the budget): on a frame between detector runs, warp 38,
   motion 25, measure 12, tracker rest 12, doubles 9; a detector frame costs 622, of which the tracker's bookkeeping
   for new lines is 265 and the network 142.
+
+## 2027-01-01: the warp from line points (`:direct`) scored beside the default: no worse on the seabed set or on real video, a little sharper and steadier
+
+Runs `2027-01-01-seabed-redraw-direct` (seabed dev, 20 clips, 6,000 frames) and `2027-01-01-gate2-real-direct`
+(AQUALOC dev: harbour 01 and 04, archaeological 06, nine stretches of 300 frames), both from clean `69f1111` on
+udap2, each with the default warp and `:direct` at three detector settings. The tracker is the same in both, so
+the line scores cannot differ and do not; the default rows repeat the earlier runs' numbers.
+
+Seabed (ratios to eeye where marked ×; default, then direct):
+
+| network | edge P | edge R | err × | width × | offset px | flicker × |
+|---|---|---|---|---|---|---|
+| 1/1 every frame | 0.746, 0.745 | 0.458, 0.459 | 0.989, 0.989 | 0.505, 0.485 | 0.647, 0.647 | 1.010, 1.009 |
+| 1/1 every 5th | 0.743, 0.742 | 0.459, 0.459 | 0.989, 0.989 | 0.501, 0.481 | 0.652, 0.651 | 1.009, 1.007 |
+| 1/2 every 5th | 0.748, 0.747 | 0.455, 0.455 | 0.990, 0.990 | 0.517, 0.496 | 0.675, 0.673 | 1.008, 1.006 |
+
+Real video (default, then direct):
+
+| network | width at lines × | width at canny × | flicker × | matches 1 apart × | 5 apart × | 20 apart × |
+|---|---|---|---|---|---|---|
+| 1/1 every frame | 0.793, 0.783 | 0.850, 0.842 | 1.038, 1.033 | 0.950, 0.956 | 0.910, 0.910 | 0.866, 0.867 |
+| 1/1 every 5th | 0.795, 0.786 | 0.840, 0.832 | 1.034, 1.028 | 0.956, 0.967 | 0.892, 0.900 | 0.859, 0.859 |
+| 1/2 every 5th | 0.853, 0.846 | 0.870, 0.864 | 1.021, 1.017 | 0.976, 0.981 | 0.921, 0.925 | 0.903, 0.890 |
+
+- **Edges are a little narrower with the direct warp** at every setting on both sets (seabed 0.50 to 0.48 of eeye's
+  width; real 1 point), **flicker is a little lower** at every setting on both, and the error against the sharp
+  reference, the edge recall and the edge offset are unchanged.
+- **Against it:** edge precision on the seabed set is 0.001 lower at every setting, and matches 20 frames apart at
+  1/2 every 5th fall from 0.903 to 0.890 while every other match figure is equal or higher. Neither has an error
+  bar here; the second is the only figure that moves the wrong way by more than a point.
+- **Read:** the direct warp can replace the canvas warp for the tracked redraw without a loss that these scores
+  see.
+- **Made the default the same day (user's decision):** a `steady` spec now warps from the line points unless it
+  ends in `:canvas`, and `time-redraw` does unless given `--canvas`. Every run before this entry used the canvas
+  warp under a spec with no such field; to repeat one, add `:canvas`. To watch on the held-out run: matches 20
+  frames apart.

@@ -10,9 +10,9 @@ clock around each stage:
   track: measure   brightness profiles across every tracked point (twice per frame, all lines in one pass)
   track: doubles   lines lying along an older line dropped
   track: rest      support, births, joins, fades
-  canvas           the tracked points drawn on the warp's fine grid
-  warp             the grid warp of the frame toward them
-(with direct=True there is no canvas: the warp works from the line points themselves, redraw.warp_to_lines)
+  canvas           the tracked points drawn on the warp's fine grid (direct=False only)
+  warp             the grid warp of the frame toward the lines: from the line points themselves
+                   (redraw.warp_to_lines), or with direct=False from the canvas (redraw.warp_to_edges)
 
 Times are exclusive (a stage inside another is not counted twice). The first `warmup` frames are run and not
 counted. The correction by eeye before all this is a separate program; its own time per frame is taken from the
@@ -59,7 +59,7 @@ def _instrumented(clock: _StackClock):
 
 def time_clip(frames: list[np.ndarray], model: Path, s: int, k: int, sigma: float = 2.0, strength: float = 0.99, *,
               threads: int = 1, warmup: int = 10, lp: redraw.LineParams = redraw.LineParams(),
-              direct: bool = False) -> list[dict]:
+              direct: bool = True) -> list[dict]:
     """Rows (frame, detector_ran, stage, ms, lines, points) for the counted frames of one clip of corrected frames."""
     cv2.setNumThreads(threads)
     net = detect.Onnx(model, s, 0.5, threads=threads)
