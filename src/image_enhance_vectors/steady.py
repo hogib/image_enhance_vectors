@@ -105,13 +105,23 @@ def measure(gray: np.ndarray, xy: np.ndarray, sp: SteadyParams) -> tuple[np.ndar
     prof = cv2.remap(gray, x, y, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
     if len(xy) >= 3:
         prof = uniform_filter1d(prof, min(sp.along, len(xy)), axis=0, mode="nearest")
+    offset, weight = _step_under(prof, t, sp)
+    if len(xy) >= 3:
+        weight = gaussian_filter1d(weight, 2.0, mode="nearest")
+        offset = gaussian_filter1d(np.where(weight > 0, offset, 0.0), 2.0, mode="nearest")
+    return offset, weight
+
+
+def _step_under(prof: np.ndarray, t: np.ndarray, sp: SteadyParams) -> tuple[np.ndarray, np.ndarray]:
+    """From profiles across a line (one row per point, sampled at `t`): where the steepest slope is, and the
+    weight of the step, point by point (before any smoothing along the line)."""
     height = prof[:, t >= sp.reach - 1.5].mean(axis=1) - prof[:, t <= -sp.reach + 1.5].mean(axis=1)
     span = np.maximum(prof.max(axis=1) - prof.min(axis=1), 1e-6)
     slope = np.diff(prof, axis=1) * np.sign(height)[:, None]     # positive where the profile goes the step's way
     mid = (t[:-1] + t[1:]) / 2
     slope[:, np.abs(mid) > sp.band] = -np.inf
     k = np.argmax(slope, axis=1)
-    rows = np.arange(len(xy))
+    rows = np.arange(len(prof))
     k = np.clip(k, 1, slope.shape[1] - 2)
     a, b, c = slope[rows, k - 1], slope[rows, k], slope[rows, k + 1]
     ok = np.isfinite(a) & np.isfinite(c) & (a - 2 * b + c < 0)
@@ -121,10 +131,51 @@ def measure(gray: np.ndarray, xy: np.ndarray, sp: SteadyParams) -> tuple[np.ndar
     weight = weight * np.clip(2 * np.abs(height) / span, 0, 1)   # a step is at least half of what the profile spans
     width = np.abs(height) / np.maximum(slope[rows, k], 1e-6) * 0.5   # slope is per half pixel
     weight = weight * np.clip((sp.w_ramp - width) / (sp.w_ramp - sp.w_sharp), 0, 1)
-    if len(xy) >= 3:
-        weight = gaussian_filter1d(weight, 2.0, mode="nearest")
-        offset = gaussian_filter1d(np.where(weight > 0, offset, 0.0), 2.0, mode="nearest")
     return offset, weight
+
+
+_PAD = 8    # points: no filter along a line reaches farther (the Gaussian of sigma 2 reaches 8)
+
+
+def measure_all(gray: np.ndarray, lines: list[np.ndarray], sp: SteadyParams) -> list[tuple]:
+    """`measure` for many lines in one pass: (offset, weight, normals) for each line, in order, the same numbers
+    as line by line. The lines are laid end to end, each with its end values repeated `_PAD` times to either side
+    (what the filters' "nearest" does at a line's ends), so one call of each filter serves them all and no line
+    sees another. Lines too short for that layout are measured one by one."""
+    out: list = [None] * len(lines)
+    long = [i for i, xy in enumerate(lines) if len(xy) >= max(sp.along, 3)]
+    for i in set(range(len(lines))) - set(long):
+        out[i] = (*measure(gray, lines[i], sp), normals(lines[i]))
+    if not long:
+        return out
+    lens = np.array([len(lines[i]) for i in long])
+    start = np.concatenate([[0], np.cumsum(lens)[:-1]])
+    xy = np.concatenate([lines[i] for i in long]).astype(np.float64)
+    idx = np.arange(len(xy))
+    first, last = np.repeat(start, lens), np.repeat(start + lens - 1, lens)
+    of_padded = np.repeat(np.arange(len(long)), lens + 2 * _PAD)
+    take = np.clip(np.arange(len(of_padded)) - _PAD * (2 * of_padded + 1), start[of_padded], (start + lens - 1)[of_padded])
+    back = idx + _PAD * (2 * np.repeat(np.arange(len(long)), lens) + 1)
+    along = lambda a, f: f(a[take])[back]          # a filter along each line, on all lines at once
+
+    g = along(xy, lambda a: gaussian_filter1d(a, 1.5, axis=0, mode="nearest"))
+    before, after = np.maximum(idx - 1, first), np.minimum(idx + 1, last)
+    tan = (g[after] - g[before]) / (after - before).astype(np.float64)[:, None]    # np.gradient, line by line
+    tan = tan / np.maximum(np.hypot(tan[:, 0], tan[:, 1]), 1e-9)[:, None]
+    n = np.stack([-tan[:, 1], tan[:, 0]], axis=1)
+
+    t = np.arange(-sp.reach, sp.reach + 0.01, 0.5)
+    x = (xy[:, 0:1] + n[:, 0:1] * t[None, :] - 0.5).astype(np.float32)
+    y = (xy[:, 1:2] + n[:, 1:2] * t[None, :] - 0.5).astype(np.float32)
+    prof = cv2.remap(gray, x, y, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
+    prof = along(prof, lambda a: uniform_filter1d(a, sp.along, axis=0, mode="nearest"))
+    offset, weight = _step_under(prof, t, sp)
+    smooth = lambda a: gaussian_filter1d(a, 2.0, mode="nearest")
+    weight = along(weight, smooth)
+    offset = along(np.where(weight > 0, offset, 0.0), smooth)
+    for i, a, m in zip(long, start, lens):
+        out[i] = (offset[a:a + m], weight[a:a + m], n[a:a + m])
+    return out
 
 
 def _near_map(lines: list[np.ndarray], w: int, h: int) -> np.ndarray:
@@ -188,12 +239,6 @@ class Steady:
                 keep.append(k)
         return [tracks[k] for k in sorted(keep)]
 
-    def _new_points(self, line: np.ndarray, gray: np.ndarray) -> tuple[np.ndarray, np.ndarray] | None:
-        xy = resample(line, self.sp.spacing)
-        if len(xy) < 2:
-            return None
-        return xy, measure(gray, xy, self.sp)[1]
-
     def _attach(self, xy: np.ndarray, weight: np.ndarray) -> bool:
         """Joins new points to the end of a tracked line they continue; False if there is none."""
         sp = self.sp
@@ -250,16 +295,16 @@ class Steady:
             tr.xy, tr.weight, tr.gain = tr.xy[first:last], tr.weight[first:last], tr.gain[first:last]
             if tr.missed is not None:
                 tr.missed = tr.missed[first:last]
-            offset, _ = measure(gray, tr.xy, sp)
-            # points move only across the line, by the measured offset (smoothed along the line, zero where no
-            # step is measured). The line is not fitted again: smoothing a curve every frame shrinks and rounds it
-            # until it leaves its edge (seen 2026-12-31: ghost copies of an outline).
-            tr.xy = tr.xy + normals(tr.xy) * (sp.pull * offset)[:, None]
-            _, measured = measure(gray, tr.xy, sp)
-            # the weight follows the measured one slowly: a pull that changes from frame to frame changes the
-            # picture around the edge from frame to frame, and feature points live there (2027-01-01)
-            tr.weight = tr.weight + (measured - tr.weight) / sp.weight_frames
             kept.append(tr)
+        # points move only across the line, by the measured offset (smoothed along the line, zero where no
+        # step is measured). The line is not fitted again: smoothing a curve every frame shrinks and rounds it
+        # until it leaves its edge (seen 2026-12-31: ghost copies of an outline).
+        for tr, (offset, _, across) in zip(kept, measure_all(gray, [tr.xy for tr in kept], sp)):
+            tr.xy = tr.xy + across * (sp.pull * offset)[:, None]
+        # the weight follows the measured one slowly: a pull that changes from frame to frame changes the
+        # picture around the edge from frame to frame, and feature points live there (2027-01-01)
+        for tr, (_, measured, _) in zip(kept, measure_all(gray, [tr.xy for tr in kept], sp)):
+            tr.weight = tr.weight + (measured - tr.weight) / sp.weight_frames
         self.tracks = self._without_doubles(kept, w, h)
         born = joined = 0
         size = lambda tr: min(sp.support_points, len(tr.xy))
@@ -271,15 +316,16 @@ class Steady:
                 tr.sup = uniform_filter1d((_at(near_detected, tr.xy) <= sp.near).astype(np.float64), size(tr),
                                           mode="nearest") >= sp.support
             near_tracked = _near_map([tr.xy for tr in self.tracks], w, h)
-            fresh = []
+            stretches = []
             for line in detected:
                 pts = resample(line, 1.0)
                 free = _at(near_tracked, pts) > sp.near
                 edges = np.flatnonzero(np.diff(np.concatenate([[0], free.astype(np.int8), [0]])))
                 for a, b in zip(edges[::2], edges[1::2]):
-                    new = self._new_points(pts[a:b], gray)
-                    if new is not None:
-                        fresh.append(new)
+                    xy = resample(pts[a:b], sp.spacing)
+                    if len(xy) >= 2:
+                        stretches.append(xy)
+            fresh = [(xy, weight) for xy, (_, weight, _) in zip(stretches, measure_all(gray, stretches, sp))]
             for xy, weight in fresh:
                 if self._attach(xy, weight):
                     joined += 1

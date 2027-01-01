@@ -125,3 +125,33 @@ def test_the_three_line_finders():
     import pytest
     with pytest.raises(ValueError):
         redraw.lines_from_probability(p, 1, replace(lp, finder="other"))
+
+
+def test_rectangles_cover_the_marked_cells_exactly_once():
+    rng = np.random.default_rng(3)
+    for _ in range(20):
+        active = rng.random((7, 9)) < 0.45
+        count = np.zeros(active.shape, int)
+        for r0, r1, c0, c1 in redraw._rects(active):
+            count[r0:r1, c0:c1] += 1
+        assert np.array_equal(count, active.astype(int))
+
+
+def test_the_warp_done_only_near_edges_is_the_whole_picture_warp_pixel_for_pixel():
+    rng = np.random.default_rng(11)
+    cases = 0
+    for h, w, ss, colour in ((60, 80, 3, True), (70, 101, 3, False), (64, 96, 1, True), (45, 50, 5, True)):
+        img = cv2.GaussianBlur(rng.integers(0, 256, (h, w, 3)).astype(np.uint8), (0, 0), 1.5)
+        img = img if colour else img[..., 0].copy()
+        for lines in (1, 6, 40):
+            canvas = np.zeros((h * ss, w * ss), np.uint8)
+            for _ in range(lines):      # curved strokes of mixed weight, some across the picture's border
+                pts = np.cumsum(rng.normal(0, 6 * ss, (8, 2)), axis=0) + rng.uniform(-10, [w * ss + 10, h * ss + 10])
+                cv2.polylines(canvas, [pts.astype(np.int32).reshape(-1, 1, 2)], False, int(rng.integers(1, 256)), 1)
+            for sigma in (1.0, 2.0, 3.5):
+                whole = redraw.warp_to_edges_whole(img, canvas, sigma, 0.99)
+                for tile in (8, 32):
+                    assert np.array_equal(redraw.warp_to_edges(img, canvas, sigma, 0.99, tile), whole)
+                    cases += 1
+                assert canvas.any() and (whole != img).any()
+    assert cases == 72

@@ -1011,3 +1011,57 @@ when the tree was dirty, `uncommitted.patch`. Entries are drafted by Claude (Opu
 - **So the factor of ten is there to be had** without changing what is computed: the warp only in the band around
   the lines (nearest line point found from the line points directly, no whole-picture transform), and the
   measurement for all points in one pass. Neither has been written.
+
+## 2027-01-01: gate 5, the warp only near the lines and the measurement in one pass, same output: 467 to 224 ms on the Pi 4
+
+Two changes in Python that do not change what is computed, then the timing of the entry above repeated on the Pi
+4 (harbour 01 frames 1000 to 1299, 290 counted; runs `2027-01-01-time-redraw-pi4-band-t4` and `-t1`, made from
+`e424019` with the changes uncommitted, the patch kept in each run folder).
+
+- **Warp** (`redraw.warp_to_edges`; the first version is kept as `warp_to_edges_whole`): the picture is cut into
+  tiles of 32 pixels, the distance transform runs only on the rectangles of tiles that have an edge point within
+  reach (each with a margin of 23 fine-grid pixels), the arithmetic runs only for the pixels within 3 sigma, and
+  only those are resampled.
+- **Measurement** (`steady.measure_all`): all lines laid end to end, each with its end values repeated 8 times to
+  either side, so that each filter along the line is called once per frame and not once per line. The tracker
+  measures all its lines at once (twice a frame), and all new stretches at once on detector frames.
+- **Same output, checked:** the new warp against the first on 120 harbour 01 frames at five tile sizes (600
+  pictures), every pixel equal; the tracker's state (positions, weights, fades of every line) after each of 120
+  frames with the detector on every frame, every 5th and every 10th, every number equal to the old code's. Tests
+  hold both (random canvases at four sizes and three grid factors; random lines down to two points). On the Pi the
+  mean number of lines and points is the same as in the first timing (43 lines, 1,086 points at 1/2 every 10).
+
+Mean ms per frame after eeye, Pi 4, before and after (budget 50):
+
+| network | 4 threads, before | after | 1 thread, before | after |
+|---|---|---|---|---|
+| 1/1 every 5 | 860 | 538 | 981 | 666 |
+| 1/2 every 5 | 546 | 286 | 586 | 327 |
+| 1/2 every 10 | 467 | 224 | 495 | 251 |
+
+The cheapest setting (1/2 every 10, 4 threads), by stage, before and after (mean over all frames):
+
+| stage | before | after |
+|---|---|---|
+| detector and line fitting | 25 | 25 |
+| track: motion | 31 | 29 |
+| track: measure | 120 | 14 |
+| track: doubles | 9 | 9 |
+| track: rest | 53 | 38 |
+| canvas | 18 | 19 |
+| warp | 211 | 89 |
+| total | 467 | 224 |
+
+- **The measurement is 8 times cheaper** (120 to 14 ms), as the call count said it would be.
+- **The warp is 2.4 times cheaper, not ten.** Of its 89 ms the distance transform is still 56 (profile in
+  `runs/2027-01-01-time-redraw-pi4-band-parts/`): the tiles that have a line within reach are about half of the
+  fine grid once their margins are counted (30 rectangles a frame), and that routine cannot be told to stop
+  at a distance. The rest is 27 ms of array indexing; the resampling itself is under 1 ms. Keeping the picture
+  identical to the distance-transform version caps the gain about here; the claim in the entry above that the
+  tenfold is to be had "without changing what is computed" holds for the measurement and not for the warp.
+- **A frame between detector runs now costs 170 ms** (was 412): warp 88, motion 29, canvas 19, measure 12, tracker
+  rest 12, doubles 9. A detector frame costs 710 (was 961), of which the tracker's bookkeeping for new lines 269.
+- **Still 4.5 times over the budget at the cheapest setting.** What is left, in order of size: the warp's nearest
+  line point (to be found from the line points themselves on the picture's own grid, which changes the output
+  slightly and so needs the scorers rerun); the motion estimate; drawing the canvas segment by segment; the
+  detector frame's work, which has to leave the frame's path.

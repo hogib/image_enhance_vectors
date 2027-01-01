@@ -39,12 +39,93 @@ def displacement(d: np.ndarray, sigma: float, strength: float) -> np.ndarray:
     return strength * PEAK * d * np.exp(-d * d / (2 * sigma * sigma))
 
 
-def warp_to_edges(img: np.ndarray, canvas: np.ndarray, sigma: float, strength: float) -> np.ndarray:
+def _rects(active: np.ndarray) -> list[tuple[int, int, int, int]]:
+    """Rectangles (row0, row1, col0, col1) that cover the True cells exactly: runs along each row, carried down
+    the rows for as long as the same run repeats."""
+    out, running = [], {}
+    rows = active.shape[0]
+    for r in range(rows + 1):
+        runs = set()
+        if r < rows:
+            e = np.flatnonzero(np.diff(np.concatenate([[0], active[r].astype(np.int8), [0]])))
+            runs = set(zip(e[::2].tolist(), e[1::2].tolist()))
+        for key in [k for k in running if k not in runs]:
+            out.append((running.pop(key), r, *key))
+        for key in runs:
+            running.setdefault(key, r)
+    return out
+
+
+def warp_to_edges(img: np.ndarray, canvas: np.ndarray, sigma: float, strength: float, tile: int = 32) -> np.ndarray:
     """`img` warped toward the edge points marked in `canvas`.
 
     `canvas` is uint8 on a grid `ss` times finer than the picture (ss = canvas height / picture height, an odd
     integer): 0 where there is no edge, otherwise the weight of that edge point in 1..255 (255 = full strength).
+
+    Only pixels within 3 sigma of an edge point move, so the work is done only near edge points and gives the same
+    picture as `warp_to_edges_whole`, pixel for pixel: the picture is cut into tiles of `tile` pixels, the distance
+    to the nearest edge point is computed on the rectangles of tiles that have an edge point within reach (each
+    with a margin wide enough to hold every edge point that a pixel of the rectangle could be moved by), and the
+    moved pixels alone are resampled.
     """
+    h, w = img.shape[:2]
+    ss = canvas.shape[0] // h
+    if canvas.shape != (h * ss, w * ss) or ss % 2 != 1:
+        raise ValueError(f"canvas {canvas.shape} is not an odd multiple of the picture {h}x{w}")
+    found = cv2.findNonZero(canvas) if strength > 0 else None
+    if found is None:
+        return img.copy()
+    ex, ey = found.reshape(-1, 2).T
+    # the distance transform's chamfer distance is within 2% of the true one: 5% and 4 fine pixels are room to spare
+    margin = int(np.ceil(1.05 * 3 * sigma * ss)) + 4
+    tile = max(int(tile), -(-margin // ss))
+    ts = tile * ss
+    rows, cols = -(-h // tile), -(-w // tile)
+    active = np.zeros((rows, cols), bool)
+    for dy in (-margin, 0, margin):                  # margin <= ts: these reach every tile within the margin
+        ty = np.clip((ey + dy) // ts, 0, rows - 1)
+        for dx in (-margin, 0, margin):
+            active[ty, np.clip((ex + dx) // ts, 0, cols - 1)] = True
+    fh, fw = canvas.shape
+    dist = np.full((h, w), np.inf, np.float32)       # fine-grid distance from each pixel's centre to its edge point
+    src = np.zeros((h, w), np.int64)                 # and where on the fine grid that edge point is
+    for r0, r1, c0, c1 in _rects(active):
+        y0, y1, x0, x1 = r0 * tile, min(r1 * tile, h), c0 * tile, min(c1 * tile, w)
+        fy0, fy1 = max(y0 * ss - margin, 0), min(y1 * ss + margin, fh)
+        fx0, fx1 = max(x0 * ss - margin, 0), min(x1 * ss + margin, fw)
+        crop = canvas[fy0:fy1, fx0:fx1]
+        d, lab = cv2.distanceTransformWithLabels((crop == 0).astype(np.uint8), cv2.DIST_L2, 5,
+                                                 labelType=cv2.DIST_LABEL_PIXEL)
+        at = cv2.findNonZero(crop)
+        cx, cy = at.reshape(-1, 2).T
+        where = np.zeros(int(lab.max()) + 1, np.int64)
+        where[lab[cy, cx]] = (cy.astype(np.int64) + fy0) * fw + (cx + fx0)
+        centres = (slice(y0 * ss + ss // 2 - fy0, y1 * ss - fy0, ss), slice(x0 * ss + ss // 2 - fx0, x1 * ss - fx0, ss))
+        dist[y0:y1, x0:x1] = d[centres]
+        src[y0:y1, x0:x1] = where[lab[centres]]
+    dpx = dist / ss
+    iy, ix = np.nonzero(dpx <= 3 * sigma)
+    if len(iy) == 0:
+        return img.copy()
+    d, at = dpx[iy, ix], src[iy, ix]
+    gx, gy = ix.astype(np.float32), iy.astype(np.float32)
+    nx = gx - ((at % fw).astype(np.float32) - ss // 2) / ss
+    ny = gy - ((at // fw).astype(np.float32) - ss // 2) / ss
+    norm = np.maximum(np.hypot(nx, ny), 1e-6)
+    shift = (displacement(d, sigma, strength) * (canvas.reshape(-1)[at] / 255.0).astype(np.float32)).astype(np.float32)
+    mx, my = gx + nx / norm * shift, gy + ny / norm * shift
+    wide = 256                                       # the moved pixels alone, laid out as a picture 256 wide
+    pad = -len(mx) % wide
+    mx, my = (np.concatenate([m, np.zeros(pad, np.float32)]).reshape(-1, wide) for m in (mx, my))
+    moved = cv2.remap(img, mx, my, cv2.INTER_CUBIC, borderMode=cv2.BORDER_REPLICATE)
+    out = img.copy()
+    out[iy, ix] = moved.reshape(-1, *img.shape[2:])[:len(iy)]
+    return out
+
+
+def warp_to_edges_whole(img: np.ndarray, canvas: np.ndarray, sigma: float, strength: float) -> np.ndarray:
+    """`warp_to_edges` as first written: the distance to the nearest edge point over the whole fine grid. Kept as
+    the reference the faster one is tested against, pixel for pixel."""
     h, w = img.shape[:2]
     ss = canvas.shape[0] // h
     if canvas.shape != (h * ss, w * ss) or ss % 2 != 1:

@@ -7,7 +7,7 @@ clock around each stage:
   detector         the network's edge probability at 1/S (detector frames only: every K-th)
   lines: ridge, trace, fit, link, rest      lines fitted to the probability (detector frames only)
   track: motion    corners followed from the previous frame and one similarity fitted
-  track: measure   brightness profiles across every tracked point (twice per frame)
+  track: measure   brightness profiles across every tracked point (twice per frame, all lines in one pass)
   track: doubles   lines lying along an older line dropped
   track: rest      support, births, joins, fades
   canvas           the tracked points drawn on the warp's fine grid
@@ -40,6 +40,7 @@ STAGES = ["gray", "detector", "lines: ridge", "lines: trace", "lines: fit", "lin
 _PATCHES = [(detect, "ridge", "lines: ridge"), (vectorize, "trace_chains", "lines: trace"),
             (redraw, "fit_chain", "lines: fit"), (redraw, "link", "lines: link"),
             (steady.Steady, "_move", "track: motion"), (steady, "measure", "track: measure"),
+            (steady, "measure_all", "track: measure"),
             (steady.Steady, "_without_doubles", "track: doubles")]
 
 

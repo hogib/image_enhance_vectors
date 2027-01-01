@@ -204,3 +204,21 @@ def test_the_weight_follows_the_measurement_slowly():
     st.step(_scene(0.0, step=False), None)                 # the step is gone at once
     w1 = st.tracks[0].weight.mean()
     assert w0 > 0.8 and 0.5 < w1 < w0                      # one frame takes a third of the way down
+
+
+def test_measuring_all_lines_in_one_pass_gives_each_line_its_own_numbers_exactly():
+    rng = np.random.default_rng(5)
+    gray = cv2.GaussianBlur(rng.integers(0, 256, (120, 160)).astype(np.float32), (0, 0), 3.0) * 4 % 256
+    sp = steady.SteadyParams()
+    lines = []
+    for n in (2, 3, 4, 5, 6, 9, 17, 40, 120, 5, 2, 33):     # short ones, and ones running out of the picture
+        walk = np.cumsum(rng.normal(0, 1.0, (n, 2)) + rng.normal(0, 1.5, 2), axis=0)
+        lines.append(walk + rng.uniform([0, 0], [160, 120]))
+    together = steady.measure_all(gray, lines, sp)
+    assert len(together) == len(lines)
+    for xy, (offset, weight, across) in zip(lines, together):
+        alone = steady.measure(gray, xy, sp)
+        assert np.array_equal(offset, alone[0]) and np.array_equal(weight, alone[1])
+        assert np.array_equal(across, steady.normals(xy))
+    assert max(w.max() for _, w, _ in together) > 0
+    assert steady.measure_all(gray, [], sp) == []
