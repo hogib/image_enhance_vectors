@@ -814,3 +814,55 @@ when the tree was dirty, `uncommitted.patch`. Entries are drafted by Claude (Opu
   cause not looked at. Time per frame rose from 222 to 241 ms on one udap2 core.
 - **UAOC cannot be used:** the repository its paper names (github.com/yiwangtz/UAOC) holds an empty README and
   nothing else (looked at 2027-01-01). Edge truth has to come from the second synthetic set.
+
+## 2027-01-01: gate 4, second synthetic set (seabed, dev) and the redraw scored against truth, first run
+
+- **The set.** `synth-video --profile seabed`, 20 dev clips (seeds 4000000 to 4000019) of 300 frames at 640×512
+  and 20 fps, made on udap2 from the clean tree `4a50e65` into `data/synth-seabed-dev` (1.1 GB, 2 m 45 s; on
+  udap2 only). Texture on ground and objects, sand ripples, blur 1.2 to 3.0 px, caustics on 70 % of clips, snow,
+  parallax, and a sharp reference per frame. Truth holds object outlines only: ripples, texture and caustics are
+  not in it.
+- **How close to real.** Gradient magnitudes of four seabed clips (median 1.6 to 1.9, 90th centile 3.5 to 4.7,
+  99th 10 to 14.6) lie between AQUALOC harbour 01 (2.85, 6.92, 13.37) and harbour 04 (0.96, 2.07, 4.6). Texture
+  strength is realistic; the content is still coloured shapes with clear outlines. The set cannot stand in for
+  real footage on the choice of detector.
+- **The scorer.** `score-redraw` (`score_redraw.py`): precision and recall of the lines the redraw pulls toward
+  against truth (d = 2 px), the held, non-pulling lines apart, error against the eeye-corrected sharp reference,
+  Canny edges of the output against those of the reference within 1.5 px (the idea of an edge precision and
+  recall is ERQA's, read by a subagent only; this is not their implementation and is not to be called ERQA),
+  width and offset of the steepest slope at true edge points, flow warping error.
+- On udap2: `score-redraw --set data/synth-seabed-dev --workers 8 --samples`, 10 methods,
+  `--out runs/2027-01-01-seabed-redraw`; tree at `4a50e65` plus the uncommitted scorer (`uncommitted.patch` in
+  the run folder; committed afterwards without change as `55c408a`); 6,000 frames, 28 min, 2.8 GB per worker.
+  Run folder copied to `runs/` here.
+- Width of the sharp reference at true edges 1.41 px. Network at 1/1 unless said; "err" and "flicker" are ratios
+  to eeye alone:
+
+  | method | line P | line R | false line px | width, px | offset, px | edge P | edge R | err | flicker |
+  |---|---|---|---|---|---|---|---|---|---|
+  | eeye alone | | | | 4.23 | 0.883 | 0.753 | 0.446 | 1.000 | 1.000 |
+  | unsharp, 0.5 | | | | 3.55 | 0.968 | 0.570 | 0.629 | 1.219 | 2.086 |
+  | unsharp, 1.0 | | | | 3.06 | 1.038 | 0.377 | 0.762 | 1.474 | 3.578 |
+  | raw-Canny warp (40, 0.99) | 0.220 | 0.920 | 4301 | 2.57 | 0.683 | 0.732 | 0.463 | 1.012 | 1.113 |
+  | lines fresh each frame, 0.99 | 0.559 | 0.758 | 791 | 2.09 | 0.985 | 0.690 | 0.423 | 1.014 | 1.041 |
+  | tracked, 0.25 | 0.592 | 0.915 | 833 | 3.24 | 0.700 | 0.763 | 0.455 | 0.989 | 0.992 |
+  | tracked, 0.5 | 0.592 | 0.915 | 833 | 2.73 | 0.674 | 0.760 | 0.458 | 0.986 | 0.995 |
+  | tracked, 0.99 | 0.592 | 0.915 | 833 | 2.14 | 0.647 | 0.746 | 0.458 | 0.989 | 1.010 |
+  | tracked, 0.99, network every 5th frame | 0.347 | 0.917 | 2284 | 2.13 | 0.658 | 0.722 | 0.471 | 0.994 | 1.009 |
+  | tracked, 0.99, network at 1/2 every 5th | 0.369 | 0.897 | 2025 | 2.16 | 0.669 | 0.730 | 0.465 | 0.993 | 1.009 |
+
+- **The tracked redraw sharpens without inventing edges, on this set.** At 0.99 the width at true edges halves
+  (4.23 to 2.14 px, still wider than the reference), the offset from the true edge falls (0.88 to 0.65 px), the
+  share of output edges present in the reference stays at eeye's (0.746 against 0.753), the error against the
+  reference is slightly below eeye's and flicker is level.
+- **Unsharp masking invents edges.** At 1.0, 38 % of its edges are in the reference, its error is 1.47 times
+  eeye's and its flicker 3.6 times.
+- **Tracking beats lines found fresh each frame:** recall 0.92 against 0.76, offset 0.65 against 0.99 px.
+- **Rejection works:** of the lines held but not pulled toward, 4 % are on true edges.
+- **Open, 1:** about 40 % of the pulling line pixels are off a true outline even with the network on every frame.
+  Lines on ripples or texture count as false though they exist in the reference; how much of the 40 % that is
+  has not been measured.
+- **Open, 2:** with the network on every 5th frame line precision falls from 0.59 to 0.35 and false line pixels
+  rise from 833 to 2,284 per frame, while the picture measures hardly move. Cause unknown (suspects: the looser
+  keep rule between detector frames; objects with parallax leaving the one whole-frame motion). To be diagnosed
+  before anything else, since the claim rests on this setting.
