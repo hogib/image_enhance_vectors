@@ -17,6 +17,8 @@ On a stretch of real video every method takes the eeye-corrected frames and retu
    the picture at 1/N (steady.SteadyParams.motion_scale; 2 if left out, since 2027-01-01 and after run
    2027-01-01-gate2-real-geo; before that 1, and :motion1 is still full size); then :geo, nearness to a line by
    geometry where detector lines are handed over (steady.SteadyParams.nearness; the distance maps if left out);
+   then :luma, the frame path on eeye's planes: the tracker reads the luma plane and only it is warped
+   (redraw.luma, redraw.warp_luma; not with :canvas);
    and last of all :canvas, the warp from the lines drawn on a canvas 3 times
    finer (redraw.warp_to_edges), or :direct, the warp from the line points themselves (redraw.warp_to_lines).
    Direct if left out, since 2027-01-01; before that, and in every run up to 2027-01-01-gate2-real-confirmed,
@@ -86,6 +88,9 @@ class Method:
             finder, misses, direct, delay, motion, nearness = "hysteresis", 1, True, 0, 2, "map"
             if kind == "steady" and rest and rest[-1] in ("direct", "canvas"):
                 direct, rest = rest[-1] == "direct", rest[:-1]
+            luma = False
+            if kind == "steady" and rest and rest[-1] == "luma" and direct:
+                luma, rest = True, rest[:-1]
             if kind == "steady" and rest and rest[-1] == "geo":
                 nearness, rest = "geometry", rest[:-1]
             if kind == "steady" and rest and rest[-1][:6] == "motion" and rest[-1][6:].isdigit() \
@@ -101,7 +106,7 @@ class Method:
                 return Method(spec, kind, (rest[0], int(rest[1]), float(rest[2]), float(rest[3]), finder))
             if kind == "steady" and len(rest) == 5 and int(rest[2]) >= 1:
                 return Method(spec, kind, (rest[0], int(rest[1]), int(rest[2]), float(rest[3]), float(rest[4]),
-                                           finder, misses, direct, delay, motion, nearness))
+                                           finder, misses, direct, delay, motion, nearness, luma))
         except ValueError:
             pass
         raise ValueError(f"cannot read method '{spec}' (see gate_real.py for the forms)")
@@ -162,10 +167,12 @@ class Runner:
                 self.pending.append((self.t, redraw.lines_from_probability(
                     self.probs.get(a[0], a[1], frame, self.t), a[1], self.lp, bridges=False).lines))
             detected = self.pending.popleft()[1] if self.pending and self.pending[0][0] + a[8] == self.t else None
-            self.steady.step(cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY), detected, a[8])
+            self.steady.step(redraw.luma(frame) if a[11] else cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY), detected, a[8])
             self.info = {"lines": self.steady.stats["lines"]}
             self.canvas = self.steady.canvas(self.w, self.h)
             self.held = self.steady.canvas(self.w, self.h, 1, strength=False)
+            if a[11]:
+                return redraw.warp_luma(frame, *self.steady.edges(), a[3], a[4])
             if a[7]:
                 return redraw.warp_to_lines(frame, *self.steady.edges(), a[3], a[4])
             return redraw.warp_to_edges(frame, self.canvas, a[3], a[4])

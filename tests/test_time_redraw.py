@@ -106,3 +106,8 @@ def test_the_correction_a_frame_at_a_time_gives_the_runners_frames_and_the_whole
     assert all(r["ms"] > r["eeye_ms"] + r["to_bgr_ms"] + r["to_yuv_ms"] for r in rows)
     summary = time_redraw.summarize_live([{"config": "c", **r} for r in rows], 50.0, 50.0)
     assert summary[0]["eeye_ms_mean"] > 0 and "whole pipeline" in time_redraw.markdown_live(summary, 50.0, 50.0)
+    rows = time_redraw.time_live(frames, model, 1, 1, fps=50.0, detector_threads=1, warmup=2, whole=True, luma=True)
+    assert len(rows) == 10 and any(r["handed"] for r in rows) and rows[-1]["lines"] >= 1
+    assert all(r["eeye_ms"] > 0 and r["to_yuv_ms"] > 0 for r in rows)
+    with pytest.raises(ValueError):
+        time_redraw.time_live(frames, model, 1, 1, luma=True)

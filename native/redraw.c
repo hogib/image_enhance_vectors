@@ -7,6 +7,7 @@
  */
 #include <math.h>
 #include <stdint.h>
+#include <stdlib.h>
 #include <string.h>
 
 #define PEAK 2.2408445351690323f /* exp(1.5) / 2: the displacement's slope at the edge for strength 1 */
@@ -34,14 +35,24 @@ static inline void cubic(float f, float *w)
  * which is redraw.displacement along the direction away from the line. All other pixels are copied.
  *
  * best: h * w floats, all +inf on entry and on return (the caller keeps it between calls);
- * ux, uy, pull: h * w floats, touched: h * w ints, contents irrelevant.
- * Returns the number of pixels moved. */
+ * ux, uy, pull: h * w floats, no longer used; who: h * w ints, contents irrelevant.
+ * Returns the number of pixels moved, or -1 if there is no memory.
+ *
+ * The first pass keeps, per pixel, only the least squared distance and which segment gave it, with no branch in
+ * the inner loop, so the compiler can do it several pixels at a time; the second pass works the nearest point out
+ * again from that segment with the same arithmetic. The output is the same as when the first pass stored it. */
 int redraw_warp_to_lines(const uint8_t *img, int h, int w, int ch, const float *ax, const float *ay, const float *bx,
                          const float *by, const float *v, int nseg, float sigma, float strength, uint8_t *out,
-                         float *best, float *ux, float *uy, float *pull, int *touched)
+                         float *best, float *ux, float *uy, float *pull, int *who)
 {
+    (void)ux, (void)uy, (void)pull;
     const float reach = 3.0f * sigma, reach2 = reach * reach;
     int n = 0;
+    int *span = malloc((size_t)h * 2 * sizeof(int));        /* per row: the first and last column any segment reached */
+    if (!span)
+        return -1;
+    for (int i = 0; i < h; i++)
+        span[2 * i] = w, span[2 * i + 1] = -1;
     memcpy(out, img, (size_t)h * w * ch);
     for (int s = 0; s < nseg; s++) {
         if (!(v[s] > 0))
@@ -49,31 +60,48 @@ int redraw_warp_to_lines(const uint8_t *img, int h, int w, int ch, const float *
         const float x0 = ax[s], y0 = ay[s], ex = bx[s] - x0, ey = by[s] - y0;
         const float inv = 1.0f / fmaxf(ex * ex + ey * ey, 1e-12f);
         /* pixel centres are at index + 0.5 */
-        int j0 = clampi((int)floorf(fminf(x0, bx[s]) - reach - 0.5f), 0, w - 1);
-        int j1 = clampi((int)ceilf(fmaxf(x0, bx[s]) + reach - 0.5f), 0, w - 1);
-        int i0 = clampi((int)floorf(fminf(y0, by[s]) - reach - 0.5f), 0, h - 1);
-        int i1 = clampi((int)ceilf(fmaxf(y0, by[s]) + reach - 0.5f), 0, h - 1);
+        const int j0 = clampi((int)floorf(fminf(x0, bx[s]) - reach - 0.5f), 0, w - 1);
+        const int j1 = clampi((int)ceilf(fmaxf(x0, bx[s]) + reach - 0.5f), 0, w - 1);
+        const int i0 = clampi((int)floorf(fminf(y0, by[s]) - reach - 0.5f), 0, h - 1);
+        const int i1 = clampi((int)ceilf(fmaxf(y0, by[s]) + reach - 0.5f), 0, h - 1);
         for (int i = i0; i <= i1; i++) {
             const float py = i + 0.5f - y0;
+            float *restrict bp = best + (size_t)i * w;
+            int *restrict wp = who + (size_t)i * w;
+            if (j0 < span[2 * i])
+                span[2 * i] = j0;
+            if (j1 > span[2 * i + 1])
+                span[2 * i + 1] = j1;
             for (int j = j0; j <= j1; j++) {
-                const float px = j + 0.5f - x0;
-                float t = (px * ex + py * ey) * inv;
-                t = t < 0 ? 0 : (t > 1 ? 1 : t);
+                /* written so that gcc turns it into vector code on ARM too: the clamp by fmin and fmax, both
+                 * arrays read first and always written */
+                const float px = (float)j + 0.5f - x0;
+                const float t = fminf(fmaxf((px * ex + py * ey) * inv, 0.0f), 1.0f);
                 const float dx = px - t * ex, dy = py - t * ey, d2 = dx * dx + dy * dy;
-                const int p = i * w + j;
-                if (d2 <= reach2 && d2 < best[p]) {
-                    if (isinf(best[p]))
-                        touched[n++] = p;
-                    best[p] = d2, ux[p] = dx, uy[p] = dy, pull[p] = v[s];
-                }
+                const float old = bp[j];
+                const int was = wp[j];
+                const int take = (d2 <= reach2) & (d2 < old);
+                bp[j] = take ? d2 : old;
+                wp[j] = take ? s : was;
             }
         }
     }
     const float k = strength * PEAK, over = -1.0f / (2.0f * sigma * sigma);
-    for (int q = 0; q < n; q++) {
-        const int p = touched[q], i = p / w, j = p % w;
-        const float g = k * pull[p] * expf(best[p] * over);
-        const float mx = j + ux[p] * g, my = i + uy[p] * g;
+    for (int i = 0; i < h; i++)
+      for (int j = span[2 * i]; j <= span[2 * i + 1]; j++) {
+        const int p = i * w + j;
+        if (isinf(best[p]))
+            continue;
+        n++;
+        const int s = who[p];
+        const float x0 = ax[s], y0 = ay[s], ex = bx[s] - x0, ey = by[s] - y0;
+        const float inv = 1.0f / fmaxf(ex * ex + ey * ey, 1e-12f);
+        const float px = j + 0.5f - x0, py = i + 0.5f - y0;
+        float t = (px * ex + py * ey) * inv;
+        t = t < 0 ? 0 : (t > 1 ? 1 : t);
+        const float dx = px - t * ex, dy = py - t * ey;
+        const float g = k * v[s] * expf(best[p] * over);
+        const float mx = j + dx * g, my = i + dy * g;
         best[p] = INFINITY;
         const int jx = (int)floorf(mx), iy = (int)floorf(my);
         float wx[4], wy[4];
@@ -93,7 +121,8 @@ int redraw_warp_to_lines(const uint8_t *img, int h, int w, int ch, const float *
             const int r = (int)lrintf(sum);
             out[(size_t)p * ch + c] = (uint8_t)(r < 0 ? 0 : (r > 255 ? 255 : r));
         }
-    }
+      }
+    free(span);
     return n;
 }
 

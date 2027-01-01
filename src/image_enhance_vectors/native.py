@@ -162,6 +162,8 @@ def warp_to_lines(img: np.ndarray, a: np.ndarray, b: np.ndarray, v: np.ndarray, 
                          np.empty(h * w, np.float32), np.empty(h * w, np.int32))
     col = lambda m, k: np.ascontiguousarray(m[:, k], np.float32)
     out = np.empty_like(img, order="C")
-    lib().redraw_warp_to_lines(np.ascontiguousarray(img), h, w, ch, col(a, 0), col(a, 1), col(b, 0), col(b, 1),
-                               np.ascontiguousarray(v, np.float32), len(v), sigma, strength, out, *_work[(h, w)])
+    if lib().redraw_warp_to_lines(np.ascontiguousarray(img), h, w, ch, col(a, 0), col(a, 1), col(b, 0), col(b, 1),
+                                  np.ascontiguousarray(v, np.float32), len(v), sigma, strength, out,
+                                  *_work[(h, w)]) < 0:
+        raise MemoryError("redraw_warp_to_lines")
     return out

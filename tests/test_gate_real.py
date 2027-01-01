@@ -41,24 +41,27 @@ def test_method_specs_are_parsed_and_bad_ones_refused():
     assert gate_real.Method.parse("unsharp:2:1.5").args == (2.0, 1.5)
     assert gate_real.Method.parse("lines:pidinet-tiny-l:2:2.5:0.99").args == ("pidinet-tiny-l", 2, 2.5, 0.99, "hysteresis")
     assert gate_real.Method.parse("lines:teed:1:2:0.5:dynamic").args == ("teed", 1, 2.0, 0.5, "dynamic")
-    assert gate_real.Method.parse("steady:teed:2:5:2:0.99").args == ("teed", 2, 5, 2.0, 0.99, "hysteresis", 1, True, 0, 2, "map")
-    assert gate_real.Method.parse("steady:teed:2:5:2:0.99:single").args[5:] == ("single", 1, True, 0, 2, "map")
-    assert gate_real.Method.parse("steady:teed:2:5:2:0.99:m2").args[5:] == ("hysteresis", 2, True, 0, 2, "map")
-    assert gate_real.Method.parse("steady:teed:2:5:2:0.99:dynamic:m3").args[5:] == ("dynamic", 3, True, 0, 2, "map")
-    assert gate_real.Method.parse("steady:teed:2:5:2:0.99:canvas").args[5:] == ("hysteresis", 1, False, 0, 2, "map")
-    assert gate_real.Method.parse("steady:teed:2:5:2:0.99:m2:canvas").args[5:] == ("hysteresis", 2, False, 0, 2, "map")
-    assert gate_real.Method.parse("steady:teed:2:5:2:0.99:direct").args[5:] == ("hysteresis", 1, True, 0, 2, "map")
-    assert gate_real.Method.parse("steady:teed:2:5:2:0.99:dynamic:m3:direct").args[5:] == ("dynamic", 3, True, 0, 2, "map")
-    assert gate_real.Method.parse("steady:teed:2:10:2:0.99:d5").args[5:] == ("hysteresis", 1, True, 5, 2, "map")
-    assert gate_real.Method.parse("steady:teed:2:10:2:0.99:single:m2:d7:canvas").args[5:] == ("single", 2, False, 7, 2, "map")
-    assert gate_real.Method.parse("steady:teed:2:10:2:0.99:d5:motion2").args[5:] == ("hysteresis", 1, True, 5, 2, "map")
-    assert gate_real.Method.parse("steady:teed:2:10:2:0.99:motion2:canvas").args[5:] == ("hysteresis", 1, False, 0, 2, "map")
-    assert gate_real.Method.parse("steady:teed:2:10:2:0.99:d5:motion2:geo").args[5:] == ("hysteresis", 1, True, 5, 2, "geometry")
-    assert gate_real.Method.parse("steady:teed:2:10:2:0.99:geo:canvas").args[5:] == ("hysteresis", 1, False, 0, 2, "geometry")
-    assert gate_real.Method.parse("steady:teed:2:10:2:0.99:d5:motion1").args[5:] == ("hysteresis", 1, True, 5, 1, "map")
+    assert gate_real.Method.parse("steady:teed:2:5:2:0.99").args == ("teed", 2, 5, 2.0, 0.99, "hysteresis", 1, True, 0, 2, "map", False)
+    assert gate_real.Method.parse("steady:teed:2:5:2:0.99:single").args[5:] == ("single", 1, True, 0, 2, "map", False)
+    assert gate_real.Method.parse("steady:teed:2:5:2:0.99:m2").args[5:] == ("hysteresis", 2, True, 0, 2, "map", False)
+    assert gate_real.Method.parse("steady:teed:2:5:2:0.99:dynamic:m3").args[5:] == ("dynamic", 3, True, 0, 2, "map", False)
+    assert gate_real.Method.parse("steady:teed:2:5:2:0.99:canvas").args[5:] == ("hysteresis", 1, False, 0, 2, "map", False)
+    assert gate_real.Method.parse("steady:teed:2:5:2:0.99:m2:canvas").args[5:] == ("hysteresis", 2, False, 0, 2, "map", False)
+    assert gate_real.Method.parse("steady:teed:2:5:2:0.99:direct").args[5:] == ("hysteresis", 1, True, 0, 2, "map", False)
+    assert gate_real.Method.parse("steady:teed:2:5:2:0.99:dynamic:m3:direct").args[5:] == ("dynamic", 3, True, 0, 2, "map", False)
+    assert gate_real.Method.parse("steady:teed:2:10:2:0.99:d5").args[5:] == ("hysteresis", 1, True, 5, 2, "map", False)
+    assert gate_real.Method.parse("steady:teed:2:10:2:0.99:single:m2:d7:canvas").args[5:] == ("single", 2, False, 7, 2, "map", False)
+    assert gate_real.Method.parse("steady:teed:2:10:2:0.99:d5:motion2").args[5:] == ("hysteresis", 1, True, 5, 2, "map", False)
+    assert gate_real.Method.parse("steady:teed:2:10:2:0.99:motion2:canvas").args[5:] == ("hysteresis", 1, False, 0, 2, "map", False)
+    assert gate_real.Method.parse("steady:teed:2:10:2:0.99:d5:motion2:geo").args[5:] == ("hysteresis", 1, True, 5, 2, "geometry", False)
+    assert gate_real.Method.parse("steady:teed:2:10:2:0.99:geo:canvas").args[5:] == ("hysteresis", 1, False, 0, 2, "geometry", False)
+    assert gate_real.Method.parse("steady:teed:2:10:2:0.99:d5:motion1").args[5:] == ("hysteresis", 1, True, 5, 1, "map", False)
+    assert gate_real.Method.parse("steady:teed:2:10:2:0.99:d5:geo:luma").args[5:] == ("hysteresis", 1, True, 5, 2, "geometry", True)
+    assert gate_real.Method.parse("steady:teed:2:10:2:0.99:luma:direct").args[5:] == ("hysteresis", 1, True, 0, 2, "map", True)
     for bad in ("unsharp:2", "warp:1:2", "lines:m:x:1:1", "eeye:1", "steady:m:2:0:2:1", "lines:m:1:2:1:direct",
                 "steady:m:2:5:2:1:direct:m2", "steady:m:2:5:2:1:canvas:direct", "steady:m:2:5:2:1:d3:m2", "steady:m:2:5:2:1:motion0", "steady:m:2:5:2:1:motion2:d3", "steady:m:2:5:2:1:geo:motion2",
-                "lines:m:1:2:1:geo"):
+                "lines:m:1:2:1:geo", "steady:m:2:5:2:1:luma:canvas",
+                "steady:m:2:5:2:1:luma:geo"):
         with pytest.raises(ValueError):
             gate_real.Method.parse(bad)
 
@@ -211,3 +214,9 @@ def test_a_delayed_detector_hands_its_lines_over_that_many_frames_late():
                 first[spec] = t
         assert abs(np.median(run.steady.tracks[0].xy[:, 0]) - 80.0) < 1.0
     assert first == {"steady:toy:1:10:2:0.99": 0, "steady:toy:1:10:2:0.99:d3": 3}
+    run = gate_real.Runner(gate_real.Method.parse("steady:toy:1:10:2:0.99:luma"), 160, 120, Column(), 0.5,
+                           redraw.LineParams())                 # the frame path on eeye's planes: the same line
+    for t in range(8):
+        out = run(frame)
+    assert abs(np.median(run.steady.tracks[0].xy[:, 0]) - 80.0) < 1.0
+    assert out.shape == frame.shape and np.abs(out.astype(int) - frame).max() > 3

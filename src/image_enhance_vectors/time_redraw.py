@@ -106,9 +106,11 @@ def time_clip(frames: list[np.ndarray], model: Path, s: int, k: int, sigma: floa
     return rows
 
 
-def _detector(conn, model: str, s: int, threads: int, lp: redraw.LineParams, cores: tuple = ()) -> None:
+def _detector(conn, model: str, s: int, threads: int, lp: redraw.LineParams, cores: tuple = (),
+              planes: tuple | None = None) -> None:
     """The detector's process: for each (frame number, frame) received, the lines fitted to it and the time taken.
-    `cores`: the processor cores it may run on (empty: any), set before its threads are made."""
+    `cores`: the processor cores it may run on (empty: any), set before its threads are made. `planes`: (w, h) if
+    the frames arrive as eeye's planar YUV 4:2:2 and the BGR picture for the network is made here."""
     if cores:
         os.sched_setaffinity(0, set(cores))
     cv2.setNumThreads(threads)
@@ -120,6 +122,8 @@ def _detector(conn, model: str, s: int, threads: int, lp: redraw.LineParams, cor
             return
         t, frame = job
         t0 = time.perf_counter()
+        if planes:
+            frame = from_yuv422(frame, *planes)
         lines = redraw.lines_from_probability(net.probability(frame), s, lp, bridges=False).lines
         conn.send((t, lines, 1000 * (time.perf_counter() - t0)))
 
@@ -127,6 +131,7 @@ def _detector(conn, model: str, s: int, threads: int, lp: redraw.LineParams, cor
 def time_live(frames: list[np.ndarray], model: Path, s: int, k: int, sigma: float = 2.0, strength: float = 0.99, *,
               fps: float = 20.0, threads: int = 1, detector_threads: int = 3, warmup: int = 10, remember: int = 64,
               motion_scale: int = 2, nearness: str = "map", pin: tuple | None = None, whole: bool = False,
+              luma: bool = False,
               lp: redraw.LineParams = redraw.LineParams()) -> list[dict]:
     """Rows, one per counted frame: ms (the frame's own path), behind_ms (how late the frame was started against
     its time at `fps`), handed (a detector result was handed over at this frame), age (its age in frames),
@@ -137,7 +142,12 @@ def time_live(frames: list[np.ndarray], model: Path, s: int, k: int, sigma: floa
     `whole`: `frames` are raw (uncorrected) BGR frames, and the frame's own path is the whole pipeline on a frame
     held as eeye holds it (planar YUV 4:2:2; made from `frames` beforehand, untimed): the eeye correction in this
     process on one thread, YUV to BGR, the tracker and the redraw, BGR back to YUV. The rows then also carry
-    eeye_ms, to_bgr_ms and to_yuv_ms, parts of ms. The corrected frames are those of correct.enhance."""
+    eeye_ms, to_bgr_ms and to_yuv_ms, parts of ms. The corrected frames are those of correct.enhance.
+    `luma` (with `whole`): the frame path stays on eeye's planes. The tracker reads the corrected luma plane, only
+    that plane is warped and written back (to_yuv_ms; to_bgr_ms is 0), and the BGR picture for the network is made
+    in the detector's process."""
+    if luma and not whole:
+        raise ValueError("luma needs whole")
     corrector = None
     if whole:
         h, w = frames[0].shape[:2]
@@ -149,8 +159,8 @@ def time_live(frames: list[np.ndarray], model: Path, s: int, k: int, sigma: floa
     cv2.setNumThreads(threads)
     ctx = multiprocessing.get_context("spawn")
     conn, far = ctx.Pipe()
-    worker = ctx.Process(target=_detector, args=(far, str(model), s, detector_threads, lp, tuple(pin[1]) if pin else ()),
-                         daemon=True)
+    worker = ctx.Process(target=_detector, args=(far, str(model), s, detector_threads, lp, tuple(pin[1]) if pin else (),
+                               frames[0].shape[1::-1] if luma else None), daemon=True)
     worker.start()
     rows: list[dict] = []
     try:
@@ -169,9 +179,9 @@ def time_live(frames: list[np.ndarray], model: Path, s: int, k: int, sigma: floa
             if whole:
                 fixed = corrector.correct(raw[t])
                 ta = time.perf_counter()
-                frame = from_yuv422(fixed, w, h)
+                frame = fixed[:w * h].reshape(h, w) if luma else from_yuv422(fixed, w, h)
                 parts = {"eeye_ms": 1000 * (ta - t0), "to_bgr_ms": 1000 * (time.perf_counter() - ta)}
-            gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+            gray = frame if luma else cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
             detected, age, detector_ms, turnaround = None, 0, 0.0, 0.0
             if busy and conn.poll():
                 of, lines, detector_ms = conn.recv()
@@ -181,11 +191,14 @@ def time_live(frames: list[np.ndarray], model: Path, s: int, k: int, sigma: floa
             st.step(gray, detected, age)
             if not busy and t - last_start >= k:
                 busy, last_start, sent_at = True, t, time.perf_counter()
-                conn.send((t, frame))
+                conn.send((t, fixed if luma else frame))
             redrawn = redraw.warp_to_lines(frame, *st.edges(), sigma, strength)
             if whole:
                 tb = time.perf_counter()
-                to_yuv422(redrawn)
+                if luma:
+                    fixed[:w * h] = redrawn.ravel()          # the frame out: the warped luma, the chroma as it was
+                else:
+                    to_yuv422(redrawn)
                 parts["to_yuv_ms"] = 1000 * (time.perf_counter() - tb)
             t1 = time.perf_counter()
             if t >= warmup:

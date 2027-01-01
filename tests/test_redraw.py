@@ -227,3 +227,19 @@ def test_which_implementation_runs_is_said_and_can_be_chosen(monkeypatch):
     assert native.choice() == ("native" if native.built() else "python")
     if native.built():
         assert len(native.status()["sha256"]) == 64
+
+
+def test_warp_luma_sharpens_the_luma_plane_and_leaves_the_chroma_planes_alone():
+    from image_enhance_vectors.frames import to_yuv422
+    img = _step()
+    img[:, :, 0] = np.clip(img[:, :, 0].astype(int) + 25, 0, 255)          # some colour, so chroma is not flat
+    h, w = img.shape[:2]
+    line = [np.stack([np.full(h, 40.0), np.arange(h) + 0.5], axis=1)]
+    out = redraw.warp_luma(img, line, [np.ones(h)], 2.0, 0.99)
+    assert _width(out) < _width(img)
+    a, b = to_yuv422(img), to_yuv422(out)
+    assert a[w * h:] == b[w * h:] and a[:w * h] != b[:w * h]               # chroma as it was, luma changed
+    luma = redraw.warp_to_lines(redraw.luma(img), line, [np.ones(h)], 2.0, 0.99)
+    assert np.abs(np.frombuffer(b[:w * h], np.uint8).reshape(h, w).astype(int) - luma).max() <= 1
+    still = redraw.warp_luma(img, line, [np.zeros(h)], 2.0, 0.99)          # nothing pulls: there and back only
+    assert np.abs(still.astype(int) - img).max() <= 2

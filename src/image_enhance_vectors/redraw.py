@@ -24,8 +24,27 @@ import numpy as np
 from scipy.interpolate import splev, splprep
 
 from . import detect, native, vectorize
+from .frames import from_yuv422, to_yuv422
 
 PEAK = float(np.exp(1.5) / 2)  # 1 / (sigma^2 max G''): the displacement's slope at the edge for strength 1
+
+
+def luma(frame: np.ndarray) -> np.ndarray:
+    """The luma plane of a BGR frame as eeye holds it (full-range Y of YUV 4:2:2): what the tracker reads when the
+    frame path works on eeye's planes and not on a BGR picture."""
+    return cv2.cvtColor(frame, cv2.COLOR_BGR2YCrCb)[:, :, 0]
+
+
+def warp_luma(frame: np.ndarray, lines: list[np.ndarray], values: list[np.ndarray], sigma: float, strength: float,
+              impl: str | None = None) -> np.ndarray:
+    """`warp_to_lines` on the luma plane alone, the chroma planes left as they are: the BGR frame is taken to
+    eeye's planar YUV 4:2:2, its Y plane warped, and the result brought back to BGR. This is what a frame path
+    working on eeye's planes puts out, seen as BGR. (A corrected frame comes from those planes, so the way there
+    and back changes it by rounding only.)"""
+    h, w = frame.shape[:2]
+    yuv = np.frombuffer(to_yuv422(frame), np.uint8)
+    y = warp_to_lines(yuv[:w * h].reshape(h, w), lines, values, sigma, strength, impl)
+    return from_yuv422(np.concatenate([y.ravel(), yuv[w * h:]]), w, h)
 
 
 def unsharp(img: np.ndarray, sigma: float, amount: float) -> np.ndarray:

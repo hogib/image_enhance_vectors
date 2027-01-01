@@ -1476,3 +1476,49 @@ Pi 4, harbour 01 from 1000, 1/2 every 10, 290 frames, frames due at 20 a second 
   the warp applied to the planes, and the BGR picture for the network made in the detector's process. That
   changes the numbers a little (the luma plane is not OpenCV's grey of the BGR picture to the last level; chroma
   is half width) and so needs scoring. Not built.
+
+## 2027-01-01: gate 5, the frame path on eeye's planes (`:luma`) and the warp's search vectorised: the whole pipeline 44 ms a frame and 20 frames a second on the Pi 4, scores unchanged
+
+**The luma path** (spec field `:luma`; `redraw.luma`, `redraw.warp_luma`; `time-redraw --live --whole --luma`):
+the tracker reads the corrected luma plane, only that plane is warped, the chroma planes pass through, and the BGR
+picture the network needs is made in the detector's process. No colour conversion is left in the frame path. In
+the scorers, which hand BGR frames about, the setting takes the frame to eeye's planes, warps Y and comes back.
+
+**The warp's search** (`redraw_warp_to_lines`): the first pass now keeps per pixel the least distance and the
+segment that gave it, in a loop gcc turns into vector code (on ARM only once the clamp is written with fmin and
+fmax and both arrays are always written; checked with -fopt-info-vec on the Pi); the second pass works the
+nearest point out again from that segment. Output identical to the version before on 60 cached harbour 01 frames,
+BGR and luma (hashes). On the Pi, a scratch copy with timers, 1056 segments and 32 000 pixels moved: search 4.4
+to 2.4 ms; resampling 6.4 ms on three channels, 4.5 on one; the call 11.7 (BGR, before) to 7.5 ms (luma, now).
+
+**Scores** (runs `2027-01-01-seabed-redraw-luma`, `2027-01-01-gate2-real-luma`; udap2, IEV_NATIVE=1, dev data,
+1/2 every 10, half-size motion):
+
+| set | delay | path | line P | line R | held P | err × | width × | offset px | flicker × |
+|---|---|---|---|---|---|---|---|---|---|
+| seabed | 0 | BGR | 0.658 | 0.822 | 0.335 | 0.990 | 0.494 | 0.673 | 1.003 |
+| seabed | 0 | luma | 0.658 | 0.822 | 0.326 | 0.989 | 0.493 | 0.672 | 1.003 |
+| seabed | 5 | BGR | 0.659 | 0.777 | 0.333 | 0.990 | 0.520 | 0.688 | 1.003 |
+| seabed | 5 | luma | 0.658 | 0.777 | 0.333 | 0.990 | 0.519 | 0.688 | 1.003 |
+
+On the AQUALOC dev video the two paths give the same numbers to the third decimal in every column, on time and 5
+late (width at lines 0.850 and 0.869, flicker 1.013 and 1.011, matches 0.981 / 0.955 / 0.905 and 0.983 / 0.930 /
+0.886). Those frames are grey, so leaving chroma alone cannot show there; the seabed set is coloured and shows
+nothing either.
+
+**Time, Pi 4, the whole pipeline live** (raw frame in eeye's format in, redrawn frame out; 290 frames, due at 20
+a second; runs `2027-01-01-time-redraw-pi4-whole-*`: `-a`, `-b`, `-bgr2` BGR path; `-luma-*` luma path before
+the warp change, `-luma2-*` after its first form, which did not vectorise on ARM, `-luma3-*` as committed):
+
+| path | nearness | detector threads | frame path ms: mean | 95th | 99th | over 50 ms | frames a second |
+|---|---|---|---|---|---|---|---|
+| BGR | map | 3 | 60.3, 57.9 | 81.2, 71.3 | | 79 %, 82 % | 16.4, 17.1 |
+| luma, warp as before | map | 3 | 44.7, 45.2 | 59.6, 61.5 | | 34 %, 38 % | 20.0 |
+| luma | map | 3 | 43.7, 43.8 | 60.3, 60.5 | 70, 69 | 31 %, 31 % | 20.0 |
+| luma | geometry | 2 | 40.3 | 54.2 | 60 | 13 % | 20.0 |
+
+- **The whole pipeline now keeps 20 frames a second**, at 44 ms a frame of which the correction is 4.
+- **A third of the frames still run past 50 ms with the distance maps** (a hand-over frame is 56 ms); with
+  geometry and two detector threads it is 13 %, at the price of about 2 points of line recall (entry above).
+- My estimate that a one-channel warp would save 4 to 5 ms was wrong: the warp's time was mostly the search, not
+  the channels. The luma path saved the 16 ms of conversions and about 1 ms more.
