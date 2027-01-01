@@ -70,11 +70,12 @@ def _instrumented(clock: _StackClock):
 
 def time_clip(frames: list[np.ndarray], model: Path, s: int, k: int, sigma: float = 2.0, strength: float = 0.99, *,
               threads: int = 1, warmup: int = 10, lp: redraw.LineParams = redraw.LineParams(),
-              direct: bool = True, motion_scale: int = 2, nearness: str = "map") -> list[dict]:
+              direct: bool = True, motion_scale: int = 2, nearness: str = "map",
+              tracker: dict | None = None) -> list[dict]:
     """Rows (frame, detector_ran, stage, ms, lines, points) for the counted frames of one clip of corrected frames."""
     cv2.setNumThreads(threads)
     net = detect.Onnx(model, s, 0.5, threads=threads)
-    st = steady.Steady(steady.SteadyParams(motion_scale=motion_scale, nearness=nearness))
+    st = steady.Steady(steady.SteadyParams(motion_scale=motion_scale, nearness=nearness, **(tracker or {})))
     h, w = frames[0].shape[:2]
     rows: list[dict] = []
     for t, frame in enumerate(frames):
@@ -131,7 +132,7 @@ def _detector(conn, model: str, s: int, threads: int, lp: redraw.LineParams, cor
 def time_live(frames: list[np.ndarray], model: Path, s: int, k: int, sigma: float = 2.0, strength: float = 0.99, *,
               fps: float = 20.0, threads: int = 1, detector_threads: int = 3, warmup: int = 10, remember: int = 64,
               motion_scale: int = 2, nearness: str = "map", pin: tuple | None = None, whole: bool = False,
-              luma: bool = False,
+              luma: bool = False, tracker: dict | None = None,
               lp: redraw.LineParams = redraw.LineParams()) -> list[dict]:
     """Rows, one per counted frame: ms (the frame's own path), behind_ms (how late the frame was started against
     its time at `fps`), handed (a detector result was handed over at this frame), age (its age in frames),
@@ -143,6 +144,7 @@ def time_live(frames: list[np.ndarray], model: Path, s: int, k: int, sigma: floa
     held as eeye holds it (planar YUV 4:2:2; made from `frames` beforehand, untimed): the eeye correction in this
     process on one thread, YUV to BGR, the tracker and the redraw, BGR back to YUV. The rows then also carry
     eeye_ms, to_bgr_ms and to_yuv_ms, parts of ms. The corrected frames are those of correct.enhance.
+    `tracker`: further fields of steady.SteadyParams (corners_every, doubles_every).
     `luma` (with `whole`): the frame path stays on eeye's planes. The tracker reads the corrected luma plane, only
     that plane is warped and written back (to_yuv_ms; to_bgr_ms is 0), and the BGR picture for the network is made
     in the detector's process."""
@@ -166,7 +168,7 @@ def time_live(frames: list[np.ndarray], model: Path, s: int, k: int, sigma: floa
     try:
         if conn.recv() != "ready":
             raise RuntimeError("the detector's process did not start")
-        st = steady.Steady(steady.SteadyParams(motion_scale=motion_scale, nearness=nearness), remember=remember)
+        st = steady.Steady(steady.SteadyParams(motion_scale=motion_scale, nearness=nearness, **(tracker or {})), remember=remember)
         busy, last_start, sent_at = False, -k, 0.0
         start = time.perf_counter()
         for t, frame in enumerate(frames):

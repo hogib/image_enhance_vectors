@@ -80,6 +80,11 @@ class SteadyParams:
                              # "map", the distance from each pixel to the nearest pixel a line is drawn on (two
                              # distance transforms over the picture); "geometry", the distance from the point to
                              # the lines' segments (no picture-sized work; not the same numbers at the threshold)
+    corners_every: int = 5   # corners for the motion are found afresh every this many frames; in between the
+                             # ones followed into the last frame are followed on (those that fitted the motion),
+                             # and found afresh sooner if fewer than half of those found are left. 1: every frame
+    doubles_every: int = 5   # lines lying along an older line are looked for every this many frames, and always
+                             # on the frame after new lines were born or joined. 1: every frame
     motion_scale: int = 2    # the motion is fitted on the picture at 1 / this size (2: a quarter of the pixels;
                              # the following window and pyramid shrink with it); the fit is carried back to full
                              # size. On the Pi 4 the estimate takes 34 ms at 1 and 9 at 2 (2027-01-01)
@@ -314,6 +319,10 @@ class Steady:
         self.prev: np.ndarray | None = None
         self._prev_small: tuple | None = None      # (a picture, the same at 1 / motion_scale)
         self.next_id = 0
+        self._kept: tuple | None = None            # (the picture they lie in, corners followed into it, frames
+                                                   # since they were found, how many were found)
+        self._fresh = False                        # lines were born or joined in the last step
+        self._since_doubles = 0
         self.stats: dict = {}
 
     def _motion(self, gray: np.ndarray) -> np.ndarray | None:
@@ -327,7 +336,15 @@ class Steady:
             prev, gray_full, gray = self._prev_small[1], gray, small(gray)
             self._prev_small = (gray_full, gray)          # the next frame's previous picture, already made small
             win, levels = 2 * int(round(21 / s)) // 2 + 1, max(3 - int(np.log2(s)), 1)
-        corners = cv2.goodFeaturesToTrack(prev, self.sp.features, 0.01, 8)
+        else:
+            gray_full = gray
+        kept, self._kept, age, found = self._kept, None, 0, 0
+        if kept is not None and kept[0] is self.prev and kept[2] < self.sp.corners_every \
+                and 2 * len(kept[1]) >= kept[3]:
+            corners, age, found = kept[1], kept[2], kept[3]       # followed into the previous frame: followed on
+        else:
+            corners = cv2.goodFeaturesToTrack(prev, self.sp.features, 0.01, 8)
+            found = 0 if corners is None else len(corners)
         if corners is None or len(corners) < 6:
             return None
         moved, status, _ = cv2.calcOpticalFlowPyrLK(prev, gray, corners, None, winSize=(win, win), maxLevel=levels)
@@ -337,6 +354,11 @@ class Steady:
         m, inl = cv2.estimateAffinePartial2D(corners[good], moved[good], method=cv2.RANSAC,
                                              ransacReprojThreshold=1.5)
         if m is not None:
+            if self.sp.corners_every > 1:                 # the corners that fitted, where they are in this frame
+                on = moved[good][inl.ravel() == 1].reshape(-1, 1, 2)
+                inside = ((on[:, 0, 0] >= 0) & (on[:, 0, 0] <= gray.shape[1] - 1) & (on[:, 0, 1] >= 0)
+                          & (on[:, 0, 1] <= gray.shape[0] - 1))
+                self._kept = (gray_full, np.ascontiguousarray(on[inside]), age + 1, found)
             self.stats["motion"] = f"{int(inl.sum())} of {int(good.sum())} corners"
             if s > 1:       # small index i is full index s i + (s - 1) / 2: the same motion in full-size indices
                 c = (s - 1) / 2
@@ -448,7 +470,7 @@ class Steady:
         gray = frame_gray.astype(np.float32)
         self._move(frame_gray)
         if self.together and self.tracks:
-            state = self._update_together(gray, w, h)
+            state = self._update_together(gray, w, h, self._doubles_due())
             if detected is None:
                 return self._fade_together(state, frame_gray)
             return self._hand_over(state, frame_gray, gray, detected, age)
@@ -471,10 +493,18 @@ class Steady:
         # picture around the edge from frame to frame, and feature points live there (2027-01-01)
         for tr, (_, measured, _) in zip(kept, measure_all(gray, [tr.xy for tr in kept], sp)):
             tr.weight = tr.weight + (measured - tr.weight) / sp.weight_frames
-        self.tracks = self._without_doubles(kept, w, h)
+        self.tracks = self._without_doubles(kept, w, h) if self._doubles_due() else kept
         return self._support_and_fade(frame_gray, gray, detected, age)
 
-    def _update_together(self, gray: np.ndarray, w: int, h: int) -> dict:
+    def _doubles_due(self) -> bool:
+        """Are doubles looked for in this step? (`doubles_every`.) Call once a step."""
+        self._since_doubles += 1
+        if self.sp.doubles_every <= 1 or self._fresh or self._since_doubles >= self.sp.doubles_every:
+            self._since_doubles = 0
+            return True
+        return False
+
+    def _update_together(self, gray: np.ndarray, w: int, h: int, doubles: bool = True) -> dict:
         """The first half of a step on all lines at once: points outside the picture cut, the pull to the measured
         step, the weight, doubles dropped. Returns the lines laid end to end."""
         sp, tracks = self.sp, self.tracks
@@ -507,7 +537,7 @@ class Steady:
             offset, _, across = measured()
             xy = xy + across * (sp.pull * offset)[:, None]
             weight = weight + (measured()[1] - weight) / sp.weight_frames
-        if len(lens) >= 2:                           # _without_doubles, the look-up for all lines at once
+        if doubles and len(lens) >= 2:               # _without_doubles, the look-up for all lines at once
             order = sorted(range(len(lens)), key=lambda k: (tracks[k].age, -tracks[k].ident))
             label = np.zeros((h, w), np.int32)
             pts = np.round((xy - 0.5) * 16).astype(np.int32)
@@ -562,6 +592,7 @@ class Steady:
                      "lens": (last - first + 1)[keep_line], "xy": state["xy"][keep], "weight": state["weight"][keep],
                      "gain": gain[keep], "missed": state["missed"][keep]}
         kept = self._apart(state)
+        self._fresh = born + joined > 0
         self.stats.update(lines=len(kept), born=born, joined=joined, dropped=before - len(kept),
                           points=int(state["lens"].sum()))
         self.tracks = kept
@@ -769,6 +800,7 @@ class Steady:
             tr.sup = None
             if len(tr.xy) >= sp.min_points:
                 kept.append(tr)
+        self._fresh = born + joined > 0
         self.stats.update(lines=len(kept), born=born, joined=joined, dropped=len(self.tracks) - len(kept),
                           points=int(sum(len(tr.xy) for tr in kept)))
         self.tracks = kept

@@ -1522,3 +1522,65 @@ the warp change, `-luma2-*` after its first form, which did not vectorise on ARM
   geometry and two detector threads it is 13 %, at the price of about 2 points of line recall (entry above).
 - My estimate that a one-channel warp would save 4 to 5 ms was wrong: the warp's time was mostly the search, not
   the channels. The luma path saved the 16 ms of conversions and about 1 ms more.
+
+## 2027-01-01: gate 5, corners found every 5th frame and doubles looked for every 5th: the whole pipeline 34 ms a frame on the Pi 4, scores unchanged; with geometry no frame over 50 ms
+
+Two settings of the tracker, both 1 (every frame, as before) by default:
+
+- `steady.SteadyParams.corners_every` (spec `:cornersN`, `time-redraw --corners-every`): the corners the motion is
+  fitted to are found every N frames; in between, those that fitted the last motion are followed on from where
+  they were followed to, and found afresh sooner when fewer than half are left.
+- `steady.SteadyParams.doubles_every` (spec `:doublesN`, `--doubles-every`): lines lying along an older line are
+  looked for every N frames, and always on the frame after lines were born or joined.
+
+With both at 1 the tracker's state on 120 harbour 01 frames is the recorded one, number for number.
+
+**Time, Pi 4, the whole pipeline live on the luma path** (290 frames due at 20 a second, all reach 20.0; runs
+`2027-01-01-time-redraw-pi4-whole-cuts-*`; from `59b4231` with the change uncommitted):
+
+| corners | doubles | nearness | detector threads | frame path ms: mean | 95th | 99th | over 50 ms | a hand-over frame |
+|---|---|---|---|---|---|---|---|---|
+| 1 | 1 | map | 3 | 42.9 | 57.9 | 68.5 | 27 % | 54.9 |
+| 5 | 1 | map | 3 | 38.6 | 58.0 | 70.0 | 18 % | 55.7 |
+| 1 | 5 | map | 3 | 40.5 | 55.6 | 67.0 | 20 % | 52.9 |
+| 5 | 5 | map | 3 | 33.8, 33.6 | 52.3, 53.1 | 63.6, 63.3 | 8 %, 9 % | 51.0, 51.3 |
+| 5 | 5 | geometry | 2 | 31.5 | 44.5 | 47.8 | 0 % | 37.6 |
+
+**Scores** (runs `2027-01-01-seabed-redraw-cuts`, `2027-01-01-gate2-real-cuts`; udap2, IEV_NATIVE=1, dev data,
+1/2 every 10, luma path):
+
+| set | delay | corners | doubles | line P | line R | held P | width × | offset px | flicker × |
+|---|---|---|---|---|---|---|---|---|---|
+| seabed | 0 | 1 | 1 | 0.658 | 0.822 | 0.326 | 0.493 | 0.672 | 1.003 |
+| seabed | 0 | 5 | 1 | 0.660 | 0.824 | 0.339 | 0.493 | 0.669 | 1.003 |
+| seabed | 0 | 1 | 5 | 0.657 | 0.823 | 0.336 | 0.493 | 0.674 | 1.003 |
+| seabed | 0 | 5 | 5 | 0.659 | 0.825 | 0.332 | 0.492 | 0.670 | 1.003 |
+| seabed | 5 | 1 | 1 | 0.658 | 0.777 | 0.333 | 0.519 | 0.688 | 1.003 |
+| seabed | 5 | 5 | 5 | 0.661 | 0.784 | 0.319 | 0.516 | 0.687 | 1.003 |
+
+| set | delay | corners | doubles | width at lines × | flicker × | matches 1 apart × | 5 apart × | 20 apart × |
+|---|---|---|---|---|---|---|---|---|
+| real | 0 | 1 | 1 | 0.850 | 1.013 | 0.981 | 0.955 | 0.905 |
+| real | 0 | 5 | 1 | 0.850 | 1.013 | 0.980 | 0.946 | 0.895 |
+| real | 0 | 1 | 5 | 0.850 | 1.013 | 0.979 | 0.951 | 0.906 |
+| real | 0 | 5 | 5 | 0.850 | 1.013 | 0.979 | 0.942 | 0.896 |
+| real | 5 | 1 | 1 | 0.869 | 1.011 | 0.983 | 0.930 | 0.886 |
+| real | 5 | 5 | 5 | 0.867 | 1.011 | 0.981 | 0.948 | 0.882 |
+
+- **Nothing the scores see moves:** line precision and recall, widths, offsets and flicker are within 0.003 on the
+  seabed set (recall 0.007 better at a delay of 5) and the same on real video. The matches columns differ by up
+  to 0.018 in both directions, inside what that column does on nothing (entry of step 4c).
+- **The two together save 9 ms a frame on the Pi**, more than their sum apart (4 and 2; one run each, so the
+  difference may be run-to-run spread; not looked into).
+- **With geometry and two detector threads no frame of the run is over 50 ms** (99th centile 47.8); that setting
+  still carries geometry's 2 points of line recall.
+- **Made the defaults on 2027-01-02** (user's decision): `corners_every` and `doubles_every` are 5, a steady spec
+  without `:cornersN` / `:doublesN` means 5 (`:corners1`, `:doubles1`: every frame), and the `time-redraw` flags
+  default to 5. Every run up to and including the ones of this entry was made with 1 unless its spec or command
+  said otherwise.
+- One test moved with the default and is now pinned to corners every frame
+  (`test_a_line_fades_in_follows_the_picture_without_the_detector_and_fades_out`): a step is taken out of a toy
+  picture and no detector ever runs again. With corners every 5th the motion differs by a few hundredths of a
+  pixel, and the last 5 points of the fading line come to rest on a blob of texture that measures as a weak step
+  (weight 0.24) and stay. With a detector running, such a remnant is missed and fades; the dev scores above show
+  no rise in false lines. Noted because it is the kind of thing the confirmation rule exists for.

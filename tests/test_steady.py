@@ -45,7 +45,10 @@ def test_a_streak_gets_almost_no_weight_and_a_flat_place_none():
 
 
 def test_a_line_fades_in_follows_the_picture_without_the_detector_and_fades_out():
-    st = steady.Steady()
+    # corners found every frame: with the default (every 5th) the motion differs by a few hundredths of a pixel
+    # and, in this picture, a last 5-point remnant of the fading line comes to rest on a blob of the texture that
+    # measures as a weak step (weight 0.24), where it stays, since no detector ever runs again here to miss it
+    st = steady.Steady(steady.SteadyParams(corners_every=1))
     w, h = 160, 120
     tracks = st.step(_scene(0.0), [_vline(80.0)])
     assert len(tracks) == 1 and np.allclose(tracks[0].gain, 1 / 5)
@@ -429,3 +432,38 @@ def test_geometry_and_the_distance_maps_agree_away_from_the_threshold():
             st.step(_passing(t), [_vline(175.0 - 3 * t)] if t % 5 == 0 else None)
     assert len(a.tracks) == len(b.tracks) == 1
     assert np.array_equal(a.tracks[0].xy, b.tracks[0].xy) and np.array_equal(a.tracks[0].gain, b.tracks[0].gain)
+
+
+def test_corners_followed_on_between_finds_give_the_same_motion_with_fewer_finds(monkeypatch):
+    calls = {"n": 0}
+    find = cv2.goodFeaturesToTrack
+    monkeypatch.setattr(cv2, "goodFeaturesToTrack", lambda *a, **k: (calls.__setitem__("n", calls["n"] + 1), find(*a, **k))[1])
+    fits = {}
+    for every in (1, 5):
+        calls["n"] = 0
+        st = steady.Steady(steady.SteadyParams(corners_every=every), remember=16)
+        for t in range(16):
+            st.step(_passing(t), None)
+        fits[every] = (np.array(st.motions), calls["n"])
+    assert fits[1][1] == 15 and fits[5][1] <= 5
+    centre = np.array([79.5, 59.5, 1.0])
+    for kept, fresh in zip(fits[5][0], fits[1][0]):          # 3 pixels to the left a frame, either way
+        assert np.abs(kept @ centre - [76.5, 59.5]).max() < 0.2 and np.abs(kept @ centre - fresh @ centre).max() < 0.2
+
+
+@pytest.mark.parametrize("together", [True, False])
+def test_doubles_looked_for_less_often_are_looked_for_after_a_birth_and_both_ways_agree(together):
+    st = steady.Steady(steady.SteadyParams(doubles_every=4), together=together)
+    due = []
+    for t in range(12):                          # a line is born at frame 5: looked for at 6, then every 4th
+        st._fresh = t == 5
+        due.append(st._doubles_due())
+        st._fresh = False
+    assert due == [False, False, False, True, False, True, False, False, False, True, False, False]
+    a = steady.Steady(steady.SteadyParams(doubles_every=4, corners_every=3), together=True)
+    b = steady.Steady(steady.SteadyParams(doubles_every=4, corners_every=3), together=False)
+    for t in range(20):
+        for st in (a, b):
+            st.step(_passing(t), [_vline(175.0 - 3 * t), _vline(176.5 - 3 * t)[10:60]] if t % 5 == 0 else None)
+        assert [tr.ident for tr in a.tracks] == [tr.ident for tr in b.tracks]
+        assert all(np.array_equal(x.xy, y.xy) for x, y in zip(a.tracks, b.tracks))

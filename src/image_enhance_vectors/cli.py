@@ -650,6 +650,7 @@ def cmd_time_redraw(args: argparse.Namespace, argv: list[str]) -> int:
               "threads": args.threads, "warmup": args.warmup, "budget_ms": args.budget, "direct": not args.canvas,
               "live": args.live, "detector_threads": args.detector_threads, "motion_scale": args.motion_scale, "nearness": args.nearness,
               "pin": args.pin, "whole": args.whole, "luma": args.luma,
+              "corners_every": args.corners_every, "doubles_every": args.doubles_every,
               "line_params": redraw.LineParams().__dict__, "cpu": _cpu_model(), "cpus": os.cpu_count(),
               "thread_env": {k: os.environ.get(k) for k in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS",
                                                               "MKL_NUM_THREADS")}}
@@ -672,6 +673,7 @@ def cmd_time_redraw(args: argparse.Namespace, argv: list[str]) -> int:
     (tmp / "pieces").mkdir(exist_ok=True)
     log(f"time-redraw: {len(files)} frames {w}x{h} from {args.images}, {args.threads} thread(s), configs "
         f"{[f'1/{sc} every {k}' for sc, k in args.configs]}, into {tmp}")
+    tracker = {"corners_every": args.corners_every, "doubles_every": args.doubles_every}
     if (args.whole and (args.corrected or not args.live)) or (args.luma and not args.whole):
         print("--whole needs --live and raw frames (no --corrected); --luma needs --whole", file=sys.stderr)
         return 2
@@ -695,7 +697,7 @@ def cmd_time_redraw(args: argparse.Namespace, argv: list[str]) -> int:
                                               threads=args.threads, detector_threads=args.detector_threads,
                                               motion_scale=args.motion_scale, nearness=args.nearness,
                                               pin=args.pin, whole=args.whole, luma=args.luma,
-                                              warmup=args.warmup)
+                                              tracker=tracker, warmup=args.warmup)
                 part = target.with_suffix(".csv.part")
                 score.write_csv(part, [{"config": config, **r} for r in piece])
                 os.replace(part, target)
@@ -721,7 +723,7 @@ def cmd_time_redraw(args: argparse.Namespace, argv: list[str]) -> int:
             continue
         rows = time_redraw.time_clip(corrected, models[sc], sc, k, args.sigma, args.strength, threads=args.threads,
                                      warmup=args.warmup, direct=not args.canvas,
-                                     motion_scale=args.motion_scale, nearness=args.nearness)
+                                     motion_scale=args.motion_scale, nearness=args.nearness, tracker=tracker)
         rows = [{"config": config, **r} for r in rows]
         part = target.with_suffix(".csv.part")
         score.write_csv(part, rows)
@@ -1068,6 +1070,8 @@ def main(argv: list[str] | None = None) -> int:
     tr.add_argument("--luma", action="store_true", help="--whole: the frame path stays on eeye's planes: the "
                     "tracker reads the luma plane, only it is warped, the network's BGR picture is made in the "
                     "detector's process")
+    tr.add_argument("--corners-every", type=int, default=5, help="steady.SteadyParams.corners_every")
+    tr.add_argument("--doubles-every", type=int, default=5, help="steady.SteadyParams.doubles_every")
     tr.add_argument("--nearness", choices=("map", "geometry"), default="map", help="how near a line is decided "
                     "where detector lines are handed over (steady.SteadyParams.nearness)")
     tr.add_argument("--models", type=Path, default=detect.MODELS_DIR)
