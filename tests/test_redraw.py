@@ -1,7 +1,10 @@
 import cv2
 import numpy as np
+import pytest
 
-from image_enhance_vectors import redraw
+from image_enhance_vectors import native, redraw
+
+IMPLS = ["python", pytest.param("native", marks=pytest.mark.skipif(not native.built(), reason="make -C native"))]
 
 
 def _step(w=80, h=60, x0=40.0, blur=2.5, lo=60, hi=180):
@@ -157,11 +160,12 @@ def test_the_warp_done_only_near_edges_is_the_whole_picture_warp_pixel_for_pixel
     assert cases == 72
 
 
-def test_the_warp_from_line_points_steepens_a_step_and_stays_close_to_the_canvas_warp():
+@pytest.mark.parametrize("impl", IMPLS)
+def test_the_warp_from_line_points_steepens_a_step_and_stays_close_to_the_canvas_warp(impl):
     img = _step()
     line = np.array([[40.0, y] for y in np.arange(0.0, 60.5, 2.0)])
     full = np.ones(len(line))
-    out = redraw.warp_to_lines(img, [line], [full], sigma=2.5, strength=0.99)
+    out = redraw.warp_to_lines(img, [line], [full], sigma=2.5, strength=0.99, impl=impl)
     assert _width(out) <= _width(img) - 3
     assert np.array_equal(out[:, :30], img[:, :30]) and np.array_equal(out[:, 50:], img[:, 50:])   # beyond 3 sigma
     assert out.min() >= img.min() and out.max() <= img.max() + 1
@@ -169,23 +173,57 @@ def test_the_warp_from_line_points_steepens_a_step_and_stays_close_to_the_canvas
     # on this step); on a line that lies on the canvas's grid the two warps agree
     on_grid = line + [1 / 6, 0]
     by_canvas = redraw.warp_to_edges(img, redraw.Lines([on_grid]).canvas(80, 60), sigma=2.5, strength=0.99)
-    assert np.abs(redraw.warp_to_lines(img, [on_grid], [full], 2.5, 0.99).astype(int) - by_canvas).max() <= 2
-    assert np.array_equal(redraw.warp_to_lines(img, [line], [full], 2.5, 0.0), img)
-    assert np.array_equal(redraw.warp_to_lines(img, [line], [0 * full], 2.5, 0.99), img)
-    assert np.array_equal(redraw.warp_to_lines(img, [], [], 2.5, 0.99), img)
-    assert np.array_equal(redraw.warp_to_lines(img, [line + [200, 0]], [full], 2.5, 0.99), img)   # off the picture
-    half = redraw.warp_to_lines(img, [line], [0.5 * full], 2.5, 0.99)
+    assert np.abs(redraw.warp_to_lines(img, [on_grid], [full], 2.5, 0.99, impl).astype(int) - by_canvas).max() <= 2
+    assert np.array_equal(redraw.warp_to_lines(img, [line], [full], 2.5, 0.0, impl), img)
+    assert np.array_equal(redraw.warp_to_lines(img, [line], [0 * full], 2.5, 0.99, impl), img)
+    assert np.array_equal(redraw.warp_to_lines(img, [], [], 2.5, 0.99, impl), img)
+    assert np.array_equal(redraw.warp_to_lines(img, [line + [200, 0]], [full], 2.5, 0.99, impl), img)   # off the picture
+    half = redraw.warp_to_lines(img, [line], [0.5 * full], 2.5, 0.99, impl)
     assert _width(out) < _width(half) <= _width(img)
 
 
-def test_the_warp_from_line_points_pulls_toward_the_nearer_of_two_lines_and_where_a_line_pulls():
+@pytest.mark.parametrize("impl", IMPLS)
+def test_the_warp_from_line_points_pulls_toward_the_nearer_of_two_lines_and_where_a_line_pulls(impl):
     rng = np.random.default_rng(2)
     img = cv2.GaussianBlur(rng.integers(0, 256, (60, 80, 3)).astype(np.uint8), (0, 0), 2.0)
     a = np.array([[20.0, y] for y in np.arange(5.0, 55.5, 2.0)])
     b = np.array([[60.0, y] for y in np.arange(5.0, 55.5, 2.0)])
     fade = np.where(a[:, 1] < 30, 1.0, 0.0)               # the first line pulls on its upper half only
-    out = redraw.warp_to_lines(img, [a, b], [fade, np.ones(len(b))], 2.0, 0.99)
-    assert np.array_equal(out, redraw.warp_to_lines(img, [b, a], [np.ones(len(b)), fade], 2.0, 0.99))
+    out = redraw.warp_to_lines(img, [a, b], [fade, np.ones(len(b))], 2.0, 0.99, impl)
+    assert np.array_equal(out, redraw.warp_to_lines(img, [b, a], [np.ones(len(b)), fade], 2.0, 0.99, impl))
     changed = (out != img).any(axis=2)
     assert changed[10:25, 15:25].any() and not changed[40:, :40].any() and changed[40:, 55:65].any()
     assert not changed[:, 30:50].any()
+
+
+@pytest.mark.skipif(not native.built(), reason="make -C native")
+def test_the_native_warp_from_line_points_agrees_with_the_python_one():
+    rng = np.random.default_rng(4)
+    close = []
+    for h, w, colour in ((120, 160, True), (90, 131, False)):
+        img = cv2.GaussianBlur(rng.integers(0, 256, (h, w, 3)).astype(np.uint8), (0, 0), 2.0)
+        img = img if colour else np.ascontiguousarray(img[..., 0])
+        lines, values = [], []
+        for _ in range(12):             # smooth lines about 2 pixels between points, some leaving the picture
+            turn = np.cumsum(rng.normal(0, 0.08, 60)) + rng.uniform(0, 2 * np.pi)
+            lines.append(rng.uniform([0, 0], [w, h]) + 2 * np.cumsum(np.stack([np.cos(turn), np.sin(turn)], axis=1), axis=0))
+            values.append(np.clip(rng.uniform(-0.3, 1.2, 60), 0, 1))
+        py = redraw.warp_to_lines(img, lines, values, 2.0, 0.99, "python")
+        for _ in range(2):              # the second call finds the library's workspace as the first left it
+            c = redraw.warp_to_lines(img, lines, values, 2.0, 0.99, "native")
+            moved = (py != img) | (c != img)
+            assert moved.any()
+            close.append(float((np.abs(py.astype(int) - c)[moved] <= 1).mean()))
+    assert close[0] == close[1] and close[2] == close[3] and min(close) > 0.97
+
+
+def test_which_implementation_runs_is_said_and_can_be_chosen(monkeypatch):
+    monkeypatch.setenv("IEV_NATIVE", "0")
+    assert native.choice() == "python" and native.status()["choice"] == "python"
+    monkeypatch.setenv("IEV_NATIVE", "maybe")
+    with pytest.raises(ValueError):
+        native.choice()
+    monkeypatch.delenv("IEV_NATIVE")
+    assert native.choice() == ("native" if native.built() else "python")
+    if native.built():
+        assert len(native.status()["sha256"]) == 64

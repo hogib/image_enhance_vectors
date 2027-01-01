@@ -9,6 +9,8 @@ from datetime import datetime, timezone
 from importlib import metadata
 from pathlib import Path
 
+from . import native
+
 REPO = Path(__file__).resolve().parents[2]
 PACKAGES = ("numpy", "scipy", "opencv-contrib-python-headless", "scikit-image")
 
@@ -39,6 +41,7 @@ def provenance(argv: list[str], params: dict, inputs: list[dict] | None = None) 
         "python": sys.version,
         "versions": versions,
         "platform": platform.platform(),
+        "native": native.status(),
         "inputs": inputs or [],
         "started": datetime.now(timezone.utc).isoformat(),
     }

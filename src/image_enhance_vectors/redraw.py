@@ -23,7 +23,7 @@ import cv2
 import numpy as np
 from scipy.interpolate import splev, splprep
 
-from . import detect, vectorize
+from . import detect, native, vectorize
 
 PEAK = float(np.exp(1.5) / 2)  # 1 / (sigma^2 max G''): the displacement's slope at the edge for strength 1
 
@@ -150,7 +150,7 @@ def warp_to_edges_whole(img: np.ndarray, canvas: np.ndarray, sigma: float, stren
 
 
 def warp_to_lines(img: np.ndarray, lines: list[np.ndarray], values: list[np.ndarray], sigma: float,
-                  strength: float) -> np.ndarray:
+                  strength: float, impl: str | None = None) -> np.ndarray:
     """`img` warped toward polylines given as points, with no canvas drawn: what `warp_to_edges` does with
     `steady.Steady.canvas`, from the geometry itself.
 
@@ -161,6 +161,10 @@ def warp_to_lines(img: np.ndarray, lines: list[np.ndarray], values: list[np.ndar
     the four segments around that point are tried. Differences from the canvas version: the distance and the
     direction are to the line itself, not to the nearest of its pixels on a grid 3 times finer under a chamfer
     distance; where two lines pass within a pixel or two of each other the one chosen may differ.
+
+    `impl`: "python" (this function's own arithmetic, the reference), "native" (native/redraw.c: every segment
+    within reach of a pixel is tried, not four, and the resampling is cubic without OpenCV's rounding of positions
+    to 1/32 pixel, so single pixels can differ by a grey level or two), or None: native.choice().
     """
     h, w = img.shape[:2]
     keep = [k for k in range(len(lines)) if len(lines[k]) >= 2]
@@ -173,6 +177,11 @@ def warp_to_lines(img: np.ndarray, lines: list[np.ndarray], values: list[np.ndar
     seg = np.maximum(val, np.concatenate([val[1:], [0.0]]))      # segment j joins points j and j + 1
     seg[last] = 0
     seg = seg.astype(np.float32)
+    if (impl or native.choice()) == "native":
+        pulls = np.flatnonzero(seg > 0)
+        if len(pulls) == 0:
+            return img.copy()
+        return native.warp_to_lines(img, pts[pulls], pts[pulls + 1], seg[pulls], sigma, strength)
     drawn = (seg > 0) | (np.concatenate([[0.0], seg[:-1]]) > 0)
     px, py = np.floor(pts[:, 0]).astype(int), np.floor(pts[:, 1]).astype(int)
     drawn &= (px >= 0) & (px < w) & (py >= 0) & (py < h)

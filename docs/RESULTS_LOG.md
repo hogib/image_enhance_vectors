@@ -1189,3 +1189,40 @@ on 3 threads, the frame path on 1; runs `2027-01-01-time-redraw-pi4-live` before
 - **Where this leaves the 20 frames a second:** the detector no longer stands in the frame's way; what does is the
   frame path itself, 2 to 3 times the budget in Python (warp 38, motion 25, measure 12, tracker 21, and the
   hand-over on the frames that have one).
+
+## 2027-01-01: gate 5, native port step 1: the warp in C, 38 to 11 ms on the Pi 4, scores unchanged
+
+`native/redraw.c` (`make -C native` builds `native/build/libredraw.so`; loaded through ctypes by `native.py`):
+`redraw_warp_to_lines` visits, for each line segment, the pixels within 3 sigma, keeps the nearest segment per
+pixel and resamples those pixels with cubic convolution. No distance transform. One thread, no -ffast-math, no
+fused multiply-add. `redraw.warp_to_lines(..., impl)` runs it or the Python arithmetic; the environment variable
+IEV_NATIVE chooses (1 C, 0 Python, unset: C if built) and every run's provenance now records the choice and the
+library's hash.
+
+- **Against the Python warp,** 120 harbour 01 frames: 99.5 % of the moved pixels within one grey level, 0.4 % more
+  than two apart (the C version tries every segment within reach, the Python one the four around the nearest line
+  point), 0.016 % of the picture moved by one and not the other.
+- **Time, Pi 4, 1/2 every 10** (runs `2027-01-01-time-redraw-pi4-cwarp-t4` and `-cwarp-live`, library built on
+  the Pi, from `440cb81` with the change uncommitted): the warp 10.9 ms (Python 38), a frame between detector runs
+  77 ms (97 to 107), the mean 105 (136). Live, detector in its own process on 3 threads: the frame path 103 ms
+  mean, 163 at the 95th centile (134, 197), 9.7 frames a second reached (7.4), results 303 ms old (345).
+  The warp was estimated at 2 to 4 ms before it was written; how the 10.9 split between the C call and the Python
+  around it has not been measured.
+- **Scores** (runs `2027-01-01-seabed-redraw-cwarp`, `2027-01-01-gate2-real-cwarp`, udap2, IEV_NATIVE=1; the
+  Python warp's numbers from the entry above in brackets where they differ):
+
+  | set | detector, delay | line P | line R | edge P | err × | width × | offset px | flicker × |
+  |---|---|---|---|---|---|---|---|---|
+  | seabed | every 10th, 0 | 0.658 | 0.820 | 0.747 | 0.990 | 0.497 | 0.678 (0.679) | 1.005 |
+  | seabed | every 10th, 5 | 0.661 | 0.777 | 0.748 | 0.990 | 0.524 | 0.682 | 1.004 |
+  | seabed | every 5th, 0 | 0.626 | 0.843 | 0.747 | 0.990 | 0.496 | 0.673 | 1.006 |
+
+  | set | detector, delay | width at lines × | flicker × | matches 1 apart × | 5 apart × | 20 apart × |
+  |---|---|---|---|---|---|---|
+  | real | every 10th, 0 | 0.848 | 1.012 (1.013) | 0.980 | 0.941 (0.935) | 0.898 (0.893) |
+  | real | every 10th, 5 | 0.864 (0.863) | 1.011 | 0.983 (0.981) | 0.934 (0.931) | 0.891 (0.896) |
+  | real | every 5th, 0 | 0.846 | 1.016 (1.017) | 0.982 (0.981) | 0.926 (0.925) | 0.891 (0.890) |
+
+- **Read:** no score moves by more than the match figures move between two runs of nearly the same picture (up to
+  0.006). The C warp stands in for the Python one.
+- **Left on the frame path, Pi, ms:** motion 32, measure 12, tracker 21, warp 11.
