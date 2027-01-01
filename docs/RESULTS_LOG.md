@@ -911,3 +911,36 @@ when the tree was dirty, `uncommitted.patch`. Entries are drafted by Claude (Opu
   line pixels are now on true edges (0.243; 0.002 before): true lines the half-size network misses on one run
   fade until the next. A softer rule (fade only after two missed runs) is the thing to try if half size is
   needed for speed.
+
+## 2027-01-01: the repaired keep rule on real video (gate 2, fourth run), and a softer rule tried and not taken
+
+- **Real video** (`runs/2027-01-01-gate2-real-confirmed`, clean tree `88fbda1`, the nine AQUALOC dev stretches of
+  the earlier runs, 2,700 frames, 16 min with 6 workers). Ratios to eeye alone, strength 0.99; the third run
+  (old keep rule) in brackets. The rows with the network on every frame are identical to the third run, as they
+  must be: the repair only acts between detector frames.
+
+  | method | width at lines | flicker | matches, 1 | matches, 20 | share of picture changed | ms |
+  |---|---|---|---|---|---|---|
+  | tracked, network every frame | 0.793 | 1.038 | 0.950 | 0.866 | 0.41 | 266 |
+  | every 5th | 0.795 (0.788) | 1.034 (1.051) | 0.956 (0.932) | 0.858 (0.837) | 0.43 (0.74) | 148 |
+  | at 1/2, every 5th | 0.853 (0.829) | 1.021 (1.038) | 0.976 (0.944) | 0.903 (0.869) | 0.32 (0.67) | 130 |
+
+- **On real video too, the network on every 5th frame now equals every frame:** same sharpening, flicker and
+  matches, at 148 ms against 266 on one udap2 core. The picture area it changes fell from 0.74 to 0.43, the
+  every-frame value: the old rule was pulling toward lines the network had stopped seeing.
+- **Half size sharpens less** (0.853 against 0.795) and costs fewer matches; it saves 18 ms.
+- **A softer rule** (`steady.SteadyParams.misses`, spec field `:mN`: a point loses support only after N detector
+  runs in a row fail to confirm it; default 1, which is the repair as it stands). Seabed dev set,
+  `runs/2027-01-01-seabed-redraw-misses`, tree `88fbda1` plus the uncommitted rule (patch in the folder):
+
+  | method | line P | line R | F | false line px | held P |
+  |---|---|---|---|---|---|
+  | at 1/2, every 5th, N = 1 | 0.626 | 0.843 | 0.718 | 667 | 0.243 |
+  | N = 2 | 0.578 | 0.863 | 0.692 | 834 | 0.160 |
+  | N = 3 | 0.544 | 0.873 | 0.670 | 966 | 0.114 |
+  | at 1/1, every 5th, N = 1 | 0.596 | 0.901 | 0.717 | 808 | 0.068 |
+  | N = 2 | 0.543 | 0.907 | 0.694 | 1010 | 0.052 |
+
+  Picture measures do not move (edge P 0.742 to 0.748, err 0.990, width, offset, flicker level).
+- **Not taken.** Each allowed miss buys 1 to 2 points of recall for 4 to 5 of precision. The default stays 1; the
+  option stays in the code, off. No real-video run was made with it.

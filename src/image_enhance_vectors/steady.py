@@ -19,8 +19,9 @@ Each tracked line is a chain of points about `spacing` pixels apart. Every frame
                continue, or become new tracked lines;
   4. fade      each point's `gain` rises by 1 / ramp per frame while it is supported and falls by as much while it
                is not (between detector frames support is the measured step, for points the detector confirmed
-               when it last ran; a point it did not confirm keeps fading until it runs again); ends whose gain has
-               fallen to 0 are cut, and a line is dropped when nothing of it is left or too little is inside the picture.
+               when it last ran; a point it did not confirm keeps fading until it runs again. With `misses` above
+               1 a point is let off that many - 1 detector runs in a row while a step is measured under it); ends
+               whose gain has fallen to 0 are cut, and a line is dropped when nothing of it is left or too little is inside the picture.
 The redraw's strength at a point is gain * weight, so lines fade in and out over `ramp` frames and never pop, and
 where no step is measured nothing is pulled. The weight follows the measured one over a few frames, so the pull
 does not change abruptly between frames. Bridges are not tracked: the redraw uses measured lines only.
@@ -61,6 +62,8 @@ class SteadyParams:
                              # supported. Without it a line the detector no longer sees loses one step of its
                              # fade per detector frame and gains one on every frame between, and never goes
                              # (seabed set, 2027-01-01: 761 such points per frame against 75, detector every 5th)
+    misses: int = 1          # detector runs in a row that must fail to confirm a point before it loses support
+                             # (while a step is measured under it). 1: the first miss counts
     ramp: int = 5            # frames for a line to fade in or out
     min_points: int = 5      # shortest line kept or born
     features: int = 300      # corners followed for the motion
@@ -74,7 +77,7 @@ class Track:
     age: int = 0
     ident: int = 0
     sup: np.ndarray | None = None  # within a step: which points are supported
-    conf: np.ndarray | None = None # (N,) whether the detector confirmed each point when it last ran (None: all)
+    missed: np.ndarray | None = None   # (N,) detector runs in a row that did not confirm each point (None: 0)
 
 
 def resample(line: np.ndarray, spacing: float) -> np.ndarray:
@@ -223,9 +226,13 @@ class Steady:
         if at_end:
             tr.xy, tr.weight = np.vstack([tr.xy, q]), np.concatenate([tr.weight, qw])
             tr.gain, tr.sup = np.concatenate([tr.gain, zero]), np.concatenate([tr.sup, yes])
+            if tr.missed is not None:
+                tr.missed = np.concatenate([tr.missed, zero.astype(np.int32)])
         else:
             tr.xy, tr.weight = np.vstack([q[::-1], tr.xy]), np.concatenate([qw[::-1], tr.weight])
             tr.gain, tr.sup = np.concatenate([zero, tr.gain]), np.concatenate([yes, tr.sup])
+            if tr.missed is not None:
+                tr.missed = np.concatenate([zero.astype(np.int32), tr.missed])
         return True
 
     def step(self, frame_gray: np.ndarray, detected: list[np.ndarray] | None) -> list[Track]:
@@ -241,8 +248,8 @@ class Steady:
                 continue
             first, last = np.argmax(inside), len(inside) - np.argmax(inside[::-1])
             tr.xy, tr.weight, tr.gain = tr.xy[first:last], tr.weight[first:last], tr.gain[first:last]
-            if tr.conf is not None:
-                tr.conf = tr.conf[first:last]
+            if tr.missed is not None:
+                tr.missed = tr.missed[first:last]
             offset, _ = measure(gray, tr.xy, sp)
             # points move only across the line, by the measured offset (smoothed along the line, zero where no
             # step is measured). The line is not fitted again: smoothing a curve every frame shrinks and rounds it
@@ -256,6 +263,8 @@ class Steady:
         self.tracks = self._without_doubles(kept, w, h)
         born = joined = 0
         size = lambda tr: min(sp.support_points, len(tr.xy))
+        measured_support = lambda tr: uniform_filter1d(tr.weight.astype(np.float64), size(tr),
+                                                       mode="nearest") >= sp.weight_support
         if detected is not None:
             near_detected = _near_map(detected, w, h)
             for tr in self.tracks:
@@ -279,12 +288,15 @@ class Steady:
                     self.next_id += 1
                     born += 1
             for tr in self.tracks:
-                tr.conf = tr.sup.copy()
+                before = tr.missed if tr.missed is not None else np.zeros(len(tr.xy), np.int32)
+                tr.missed = np.where(tr.sup, 0, before + 1).astype(np.int32)
+                if sp.misses > 1:
+                    tr.sup = tr.sup | ((tr.missed < sp.misses) & measured_support(tr))
         else:
             for tr in self.tracks:
-                tr.sup = uniform_filter1d(tr.weight.astype(np.float64), size(tr), mode="nearest") >= sp.weight_support
-                if sp.confirmed and tr.conf is not None:
-                    tr.sup &= tr.conf
+                tr.sup = measured_support(tr)
+                if sp.confirmed and tr.missed is not None:
+                    tr.sup &= tr.missed < sp.misses
         kept = []
         for tr in self.tracks:
             ok = tr.sup
@@ -296,8 +308,8 @@ class Steady:
                 continue
             first, last = np.argmax(alive), len(alive) - np.argmax(alive[::-1])     # faded ends are cut
             tr.xy, tr.weight, tr.gain = tr.xy[first:last], tr.weight[first:last], tr.gain[first:last]
-            if tr.conf is not None:
-                tr.conf = tr.conf[first:last]
+            if tr.missed is not None:
+                tr.missed = tr.missed[first:last]
             tr.sup = None
             if len(tr.xy) >= sp.min_points:
                 kept.append(tr)

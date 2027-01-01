@@ -101,6 +101,22 @@ def test_a_line_the_detector_stops_confirming_goes_with_the_detector_on_every_fi
     assert gone_at == {True: 14}                         # five frames of fading from frame 10; without: never
 
 
+def test_with_two_misses_allowed_one_missed_detector_run_costs_nothing_and_two_end_the_line():
+    st = steady.Steady(steady.SteadyParams(misses=2))
+    for t in range(6):
+        st.step(_scene(0.0), [_vline(80.0)] if t % 5 == 0 else None)
+    for t in range(6, 15):                               # the run at frame 10 misses the line
+        st.step(_scene(0.0), [] if t == 10 else None)
+        assert np.all(st.tracks[0].gain == 1.0)
+    gone = None
+    for t in range(15, 40):                              # so do those at 15 and after
+        st.step(_scene(0.0), [] if t % 5 == 0 else None)
+        if not st.tracks:
+            gone = t
+            break
+    assert gone == 19
+
+
 def test_redraw_strength_follows_gain_and_weight():
     st = steady.Steady()
     img = _scene(0.0, streak=True)
