@@ -56,7 +56,25 @@ def lib():
         _lib.redraw_warp_to_lines.argtypes = [_u8, ctypes.c_int, ctypes.c_int, ctypes.c_int, _f32, _f32, _f32, _f32,
                                               _f32, ctypes.c_int, ctypes.c_float, ctypes.c_float, _u8, _f32, _f32,
                                               _f32, _f32, _i32]
+        _f64 = np.ctypeslib.ndpointer(np.float64, flags="C_CONTIGUOUS")
+        d = ctypes.c_double
+        _lib.redraw_measure.restype = ctypes.c_int
+        _lib.redraw_measure.argtypes = [_f32, ctypes.c_int, ctypes.c_int, _f64, _i32, ctypes.c_int, d, d,
+                                        ctypes.c_int, d, d, d, d, _f64, _f64, _f64]
     return _lib
+
+
+def measure(gray: np.ndarray, xy: np.ndarray, lens: np.ndarray, reach: float, band: float, along: int, h_min: float,
+            h_full: float, w_sharp: float, w_ramp: float) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """redraw_measure: (offset, weight, normals) for the points `xy` of lines laid end to end, `lens` points each."""
+    n = len(xy)
+    offset, weight, normals = np.empty(n), np.empty(n), np.empty((n, 2))
+    h, w = gray.shape
+    if lib().redraw_measure(np.ascontiguousarray(gray, np.float32), h, w, np.ascontiguousarray(xy, np.float64),
+                            np.ascontiguousarray(lens, np.int32), len(lens), reach, band, along, h_min, h_full,
+                            w_sharp, w_ramp, offset, weight, normals) != 0:
+        raise RuntimeError("redraw_measure failed (memory, or more than 64 samples across a line)")
+    return offset, weight, normals
 
 
 def warp_to_lines(img: np.ndarray, a: np.ndarray, b: np.ndarray, v: np.ndarray, sigma: float,

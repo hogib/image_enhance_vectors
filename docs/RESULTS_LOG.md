@@ -1226,3 +1226,28 @@ library's hash.
 - **Read:** no score moves by more than the match figures move between two runs of nearly the same picture (up to
   0.006). The C warp stands in for the Python one.
 - **Left on the frame path, Pi, ms:** motion 32, measure 12, tracker 21, warp 11.
+
+## 2027-01-01: gate 5, native port step 2: the measurement in C, scores unchanged; and what the motion estimate is made of
+
+`redraw_measure` in `native/redraw.c` does what `steady.measure_all` does, in the same steps: normals, profiles
+across the line (bilinear, as OpenCV 5's remap: positions are not rounded to 1/32 pixel there, checked against
+5.1.0), the mean over neighbouring points, the step under each point, the smoothing along the line.
+`steady.measure_all(..., impl)` runs it or the Python arithmetic, chosen as for the warp.
+
+- **Against the Python measurement,** 120 harbour 01 frames, 156,000 points: normals equal to 1e-12, weights to
+  2e-5, offsets to 2e-5 at the 99.9th centile; a few offsets differ by up to 2 pixels, where two slopes equal to
+  rounding change places (mean difference 0.0002 pixels).
+- **Time, Pi 4, 1/2 every 10** (runs `2027-01-01-time-redraw-pi4-cmeasure-t4`, `-cmeasure-live`; from `46ca558`
+  with the change uncommitted): the measurement on a frame between detector runs 4.3 ms (12.2), such a frame 69 ms
+  (77), the mean 97 (105). Live: the frame path 94 ms mean, 152 at the 95th centile (103, 163), 10.5 frames a
+  second (9.7).
+- **Scores** (runs `2027-01-01-seabed-redraw-cmeasure`, `2027-01-01-gate2-real-cmeasure`; udap2, IEV_NATIVE=1,
+  both the warp and the measurement in C): every figure of the three settings is within 0.001 of the entry above,
+  but held-line precision on the seabed set (0.316, 0.334, 0.241 against 0.311, 0.337, 0.243) and one match figure
+  (5 apart, every 5th: 0.927 against 0.926).
+- **The motion estimate on the Pi, one thread** (script and output in `runs/2027-01-01-motion-parts-pi4/`; 150
+  harbour 01 frames; not scored, nothing changed in the package): as now 34.5 ms, of which finding corners 17.8,
+  following them 16.0, the fit 0.7. Fewer corners saves little (150 corners: 27.7). On the picture at half size
+  (300 corners, window 11, 2 levels) it is 9.2 ms and the fitted motion differs from the present one by 0.15 pixels
+  at the picture's corners (median; 0.37 at the 95th centile, 0.56 at most).
+- **Left on a frame between detector runs, Pi, ms:** motion 32, tracker bookkeeping 21, warp 11, measure 4.

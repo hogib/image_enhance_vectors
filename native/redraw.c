@@ -96,3 +96,147 @@ int redraw_warp_to_lines(const uint8_t *img, int h, int w, int ch, const float *
     }
     return n;
 }
+
+/* ---- measurement under the tracked lines (steady.measure_all) ---- */
+
+#include <stdlib.h>
+
+/* gray at (x, y) in pixel indices, bilinear, the border repeated: what cv2.remap(INTER_LINEAR, BORDER_REPLICATE)
+ * of OpenCV 5 gives (positions not rounded; checked 2027-01-01 against 5.1.0), which the Python twin uses. */
+static inline float bilinear(const float *gray, int h, int w, float x, float y)
+{
+    const float xf = floorf(x), yf = floorf(y);
+    const int j = (int)xf, i = (int)yf;
+    const float a = x - xf, b = y - yf;
+    const int j0 = clampi(j, 0, w - 1), j1 = clampi(j + 1, 0, w - 1), i0 = clampi(i, 0, h - 1), i1 = clampi(i + 1, 0, h - 1);
+    return gray[i0 * w + j0] * ((1 - a) * (1 - b)) + gray[i0 * w + j1] * (a * (1 - b))
+         + gray[i1 * w + j0] * ((1 - a) * b) + gray[i1 * w + j1] * (a * b);
+}
+
+/* A Gaussian of `sigma` points along one line of m values `stride` apart, the end values repeated beyond the ends
+ * (scipy.ndimage.gaussian_filter1d, mode "nearest": reach int(4 sigma + 0.5)). */
+static void gauss_line(const double *in, double *out, int m, int stride, double sigma)
+{
+    double k[33], sum = 0;
+    const int r = (int)(4 * sigma + 0.5);
+    for (int i = 0; i <= r; i++) {
+        k[i] = exp(-0.5 * i * i / (sigma * sigma));
+        sum += i ? 2 * k[i] : k[i];
+    }
+    for (int p = 0; p < m; p++) {
+        double acc = k[0] / sum * in[p * stride];
+        for (int i = 1; i <= r; i++)
+            acc += k[i] / sum * (in[clampi(p - i, 0, m - 1) * stride] + in[clampi(p + i, 0, m - 1) * stride]);
+        out[p * stride] = acc;
+    }
+}
+
+/* steady.measure for many lines at once: for each point, the offset along the normal to the steepest slope of the
+ * brightness profile across the line, the weight of the step there, and the unit normal.
+ *
+ * gray: h x w floats. xy: the lines' points end to end, (x, y) pairs; lens[l] points in line l, each at least
+ * `along` and at least 3. Profiles are read from -reach to +reach in steps of half a pixel (at most 64 samples).
+ * offset, weight: one double per point; normals: two per point. Returns 0, or -1 if memory or the sample count
+ * fails. The steps and their order are those of steady.measure / steady._step_under. */
+int redraw_measure(const float *gray, int h, int w, const double *xy, const int *lens, int nlines, double reach,
+                   double band, int along, double h_min, double h_full, double w_sharp, double w_ramp, double *offset,
+                   double *weight, double *normals)
+{
+    const int nt = (int)floor((2 * reach + 0.01) / 0.5) + 1;
+    if (nt < 4 || nt > 64)
+        return -1;
+    int longest = 0;
+    for (int l = 0; l < nlines; l++)
+        if (lens[l] > longest)
+            longest = lens[l];
+    float *prof = malloc((size_t)(2 * longest) * nt * sizeof(float));
+    double *tmp = malloc((size_t)longest * 4 * sizeof(double));
+    if (!prof || !tmp) {
+        free(prof), free(tmp);
+        return -1;
+    }
+    float *raw = prof + (size_t)longest * nt;
+    double t[64];
+    for (int q = 0; q < nt; q++)
+        t[q] = -reach + 0.5 * q;
+    const int half = along / 2;
+    int start = 0;
+    for (int l = 0; l < nlines; start += lens[l], l++) {
+        const int m = lens[l];
+        const double *p = xy + 2 * (size_t)start;
+        double *n = normals + 2 * (size_t)start, *off = offset + start, *wt = weight + start;
+        double *g = tmp, *rawoff = tmp + 2 * (size_t)m, *rawwt = tmp + 3 * (size_t)m;
+        /* normals: the tangent of the line smoothed by a Gaussian of 1.5 points, turned a quarter */
+        gauss_line(p, g, m, 2, 1.5);
+        gauss_line(p + 1, g + 1, m, 2, 1.5);
+        for (int i = 0; i < m; i++) {
+            const int a = i > 0 ? i - 1 : 0, b = i < m - 1 ? i + 1 : m - 1;
+            double tx = (g[2 * b] - g[2 * a]) / (b - a), ty = (g[2 * b + 1] - g[2 * a + 1]) / (b - a);
+            const double len = fmax(hypot(tx, ty), 1e-9);
+            tx /= len, ty /= len;
+            n[2 * i] = -ty, n[2 * i + 1] = tx;
+        }
+        /* profiles across the line, then averaged over `along` neighbouring points */
+        for (int i = 0; i < m; i++)
+            for (int q = 0; q < nt; q++)
+                raw[(size_t)i * nt + q] = bilinear(gray, h, w, (float)(p[2 * i] + n[2 * i] * t[q] - 0.5),
+                                                     (float)(p[2 * i + 1] + n[2 * i + 1] * t[q] - 0.5));
+        for (int i = 0; i < m; i++)
+            for (int q = 0; q < nt; q++) {
+                double acc = 0;
+                for (int d = -half; d <= half; d++)
+                    acc += raw[(size_t)clampi(i + d, 0, m - 1) * nt + q];
+                prof[(size_t)i * nt + q] = (float)(acc / along);
+            }
+        /* the step under each point */
+        for (int i = 0; i < m; i++) {
+            const float *pr = prof + (size_t)i * nt;
+            float hi = 0, lo = 0, mx = pr[0], mn = pr[0];
+            int nhi = 0, nlo = 0;
+            for (int q = 0; q < nt; q++) {
+                if (t[q] >= reach - 1.5)
+                    hi += pr[q], nhi++;
+                if (t[q] <= -reach + 1.5)
+                    lo += pr[q], nlo++;
+                if (pr[q] > mx)
+                    mx = pr[q];
+                if (pr[q] < mn)
+                    mn = pr[q];
+            }
+            const float height = hi / nhi - lo / nlo, span = fmaxf(mx - mn, 1e-6f);
+            const float sign = height > 0 ? 1.0f : (height < 0 ? -1.0f : 0.0f);
+            float slope[64];
+            int k = -1;
+            for (int q = 0; q < nt - 1; q++) {      /* slope q is between samples q and q + 1, at mid = t[q] + 0.25 */
+                slope[q] = fabs(t[q] + 0.25) > band ? -INFINITY : (pr[q + 1] - pr[q]) * sign;
+                if (k < 0 || slope[q] > slope[k])
+                    k = q;
+            }
+            k = clampi(k, 1, nt - 3);
+            const float a = slope[k - 1], b = slope[k], c = slope[k + 1];
+            const int ok = isfinite(a) && isfinite(c) && (a - 2 * b + c < 0);
+            float frac = ok ? 0.5f * (a - c) / (a - 2 * b + c) : 0.0f;
+            frac = frac < -0.5f ? -0.5f : (frac > 0.5f ? 0.5f : frac);
+            rawoff[i] = (t[k] + 0.25) + (double)frac * 0.5;
+            const float ah = fabsf(height);
+            float wgt = (float)((ah - h_min) / (h_full - h_min));
+            wgt = wgt < 0 ? 0 : (wgt > 1 ? 1 : wgt);
+            float part = 2 * ah / span;
+            wgt *= part < 0 ? 0 : (part > 1 ? 1 : part);
+            const float width = ah / fmaxf(b, 1e-6f) * 0.5f;           /* slope is per half pixel */
+            float ramp = (float)((w_ramp - width) / (w_ramp - w_sharp));
+            wgt *= ramp < 0 ? 0 : (ramp > 1 ? 1 : ramp);
+            rawwt[i] = wgt;
+        }
+        /* smoothed along the line; the offset counts only where the smoothed weight is above 0 */
+        gauss_line(rawwt, wt, m, 1, 2.0);
+        for (int i = 0; i < m; i++) {
+            wt[i] = (double)(float)wt[i];
+            if (!(wt[i] > 0))
+                rawoff[i] = 0;
+        }
+        gauss_line(rawoff, off, m, 1, 2.0);
+    }
+    free(prof), free(tmp);
+    return 0;
+}

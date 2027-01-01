@@ -43,6 +43,8 @@ import cv2
 import numpy as np
 from scipy.ndimage import gaussian_filter1d, uniform_filter1d
 
+from . import native
+
 
 @dataclass(frozen=True)
 class SteadyParams:
@@ -144,11 +146,14 @@ def _step_under(prof: np.ndarray, t: np.ndarray, sp: SteadyParams) -> tuple[np.n
 _PAD = 8    # points: no filter along a line reaches farther (the Gaussian of sigma 2 reaches 8)
 
 
-def measure_all(gray: np.ndarray, lines: list[np.ndarray], sp: SteadyParams) -> list[tuple]:
+def measure_all(gray: np.ndarray, lines: list[np.ndarray], sp: SteadyParams, impl: str | None = None) -> list[tuple]:
     """`measure` for many lines in one pass: (offset, weight, normals) for each line, in order, the same numbers
     as line by line. The lines are laid end to end, each with its end values repeated `_PAD` times to either side
     (what the filters' "nearest" does at a line's ends), so one call of each filter serves them all and no line
-    sees another. Lines too short for that layout are measured one by one."""
+    sees another. Lines too short for that layout are measured one by one.
+
+    `impl`: "python" (the arithmetic here, the reference), "native" (native/redraw.c, the same steps in C; the
+    numbers agree to rounding), or None: native.choice()."""
     out: list = [None] * len(lines)
     long = [i for i, xy in enumerate(lines) if len(xy) >= max(sp.along, 3)]
     for i in set(range(len(lines))) - set(long):
@@ -158,6 +163,12 @@ def measure_all(gray: np.ndarray, lines: list[np.ndarray], sp: SteadyParams) -> 
     lens = np.array([len(lines[i]) for i in long])
     start = np.concatenate([[0], np.cumsum(lens)[:-1]])
     xy = np.concatenate([lines[i] for i in long]).astype(np.float64)
+    if (impl or native.choice()) == "native":
+        offset, weight, n = native.measure(gray, xy, lens, sp.reach, sp.band, sp.along, sp.h_min, sp.h_full,
+                                           sp.w_sharp, sp.w_ramp)
+        for i, a, m in zip(long, start, lens):
+            out[i] = (offset[a:a + m], weight[a:a + m], n[a:a + m])
+        return out
     idx = np.arange(len(xy))
     first, last = np.repeat(start, lens), np.repeat(start + lens - 1, lens)
     of_padded = np.repeat(np.arange(len(long)), lens + 2 * _PAD)

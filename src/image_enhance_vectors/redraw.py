@@ -163,8 +163,8 @@ def warp_to_lines(img: np.ndarray, lines: list[np.ndarray], values: list[np.ndar
     distance; where two lines pass within a pixel or two of each other the one chosen may differ.
 
     `impl`: "python" (this function's own arithmetic, the reference), "native" (native/redraw.c: every segment
-    within reach of a pixel is tried, not four, and the resampling is cubic without OpenCV's rounding of positions
-    to 1/32 pixel, so single pixels can differ by a grey level or two), or None: native.choice().
+    within reach of a pixel is tried, not four, and the cubic resampling is its own, so single pixels can differ
+    by a grey level or two), or None: native.choice().
     """
     h, w = img.shape[:2]
     keep = [k for k in range(len(lines)) if len(lines[k]) >= 2]
