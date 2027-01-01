@@ -1,5 +1,6 @@
 import cv2
 import numpy as np
+import pytest
 
 from image_enhance_vectors import redraw, steady
 
@@ -222,3 +223,53 @@ def test_measuring_all_lines_in_one_pass_gives_each_line_its_own_numbers_exactly
         assert np.array_equal(across, steady.normals(xy))
     assert max(w.max() for _, w, _ in together) > 0
     assert steady.measure_all(gray, [], sp) == []
+
+
+def _passing(t, w=160, h=120, seed=1):
+    """Texture sliding left 3 pixels a frame with a blurred vertical step at x = 175 - 3 t (outside until t = 5)."""
+    rng = np.random.default_rng(seed)
+    big = cv2.GaussianBlur(rng.normal(0, 1, (h, w + 200)).astype(np.float32), (0, 0), 3) * 25 + 110
+    for _ in range(90):
+        cv2.circle(big, (int(rng.integers(0, w + 200)), int(rng.integers(0, h))), 2, float(rng.integers(60, 170)), -1)
+    big += np.where(np.arange(w + 200) + 0.5 > 250, 45.0, 0.0)[None, :]
+    big = cv2.GaussianBlur(big, (0, 0), 2.0)
+    m = np.float32([[1, 0, -75 - 3 * t], [0, 1, 0]])
+    return np.clip(cv2.warpAffine(big, m, (w, h), flags=cv2.INTER_LINEAR), 0, 255).astype(np.uint8)
+
+
+def test_late_lines_are_carried_to_the_current_frame_by_the_motion_since():
+    where = {}
+    for carried in (True, False):
+        st = steady.Steady(remember=8)
+        for t in range(13):
+            late = [_vline(175.0 - 3 * 8)] if t == 12 else None      # fitted to frame 8, handed over at frame 12
+            st.step(_passing(t), late, 4 if late and carried else 0)
+        assert len(st.tracks) == 1
+        where[carried] = float(np.median(st.tracks[0].xy[:, 0]))
+    assert abs(where[True] - (175.0 - 3 * 12)) < 1.0                 # on the step as it is now
+    assert abs(where[False] - (175.0 - 3 * 8)) < 1.0                 # not carried: where the step was
+
+
+def test_a_late_result_from_before_a_line_came_into_the_picture_is_not_a_miss_for_it():
+    left = {}
+    for age in (8, 2):
+        st = steady.Steady(remember=8)
+        for t in range(21):
+            if t == 10:
+                st.step(_passing(t), [_vline(175.0 - 3 * 8)], 2)     # seen in frame 8, handed over at 10
+            elif t == 12:
+                st.step(_passing(t), [], age)    # a run that saw nothing: of frame 4 (step still outside), or 10
+            else:
+                st.step(_passing(t), None)
+        left[age] = len(st.tracks)
+        if age == 8:
+            assert np.all(st.tracks[0].gain == 1.0) and abs(np.median(st.tracks[0].xy[:, 0]) - 115.0) < 1.0
+    assert left == {8: 1, 2: 0}
+
+
+def test_a_result_older_than_the_motions_kept_is_refused():
+    st = steady.Steady(remember=2)
+    for t in range(4):
+        st.step(_passing(t), None)
+    with pytest.raises(ValueError):
+        st.step(_passing(4), [_vline(100.0)], 3)

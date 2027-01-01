@@ -648,6 +648,7 @@ def cmd_time_redraw(args: argparse.Namespace, argv: list[str]) -> int:
               "corrected": args.corrected, "fps": args.fps, "model": args.model,
               "configs": [list(c) for c in args.configs], "sigma": args.sigma, "strength": args.strength,
               "threads": args.threads, "warmup": args.warmup, "budget_ms": args.budget, "direct": not args.canvas,
+              "live": args.live, "detector_threads": args.detector_threads,
               "line_params": redraw.LineParams().__dict__, "cpu": _cpu_model(), "cpus": os.cpu_count(),
               "thread_env": {k: os.environ.get(k) for k in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS",
                                                               "MKL_NUM_THREADS")}}
@@ -680,6 +681,32 @@ def cmd_time_redraw(args: argparse.Namespace, argv: list[str]) -> int:
         log(f"eeye: {eeye_file.read_text().strip()}")
         corrected = correct.enhance(frames, still=False, fps=args.fps, threads=args.threads)
     t0 = time.monotonic()
+    if args.live:
+        rows = []
+        for i, (sc, k) in enumerate(args.configs, 1):
+            config = f"1/{sc}, started again after {k} frames or more"
+            target = tmp / "pieces" / f"live_s{sc}_k{k}.csv"
+            if not target.exists():
+                piece = time_redraw.time_live(corrected, models[sc], sc, k, args.sigma, args.strength, fps=args.fps,
+                                              threads=args.threads, detector_threads=args.detector_threads,
+                                              warmup=args.warmup)
+                part = target.with_suffix(".csv.part")
+                score.write_csv(part, [{"config": config, **r} for r in piece])
+                os.replace(part, target)
+            with open(target, newline="") as f:
+                rows += list(csv.DictReader(f))
+            log(f"{config}: done ({i}/{len(args.configs)}; elapsed {runinfo.fmt_s(time.monotonic() - t0)})")
+        summary = time_redraw.summarize_live(rows, args.fps, args.budget) if rows else []
+        if not summary:
+            log("time-redraw: nothing produced")
+            return 1
+        score.write_csv(tmp / "summary.csv", summary)
+        text = time_redraw.markdown_live(summary, args.fps, args.budget)
+        (tmp / "summary.md").write_text(text)
+        log("summary:\n" + text)
+        prov["n_rows"] = len(rows)
+        runinfo.finish(tmp, args.out, prov, log)
+        return 0
     for i, (sc, k) in enumerate(args.configs, 1):
         config = f"1/{sc} every {k}"
         target = tmp / "pieces" / f"s{sc}_k{k}.csv"
@@ -1020,6 +1047,10 @@ def main(argv: list[str] | None = None) -> int:
     tr.add_argument("--canvas", action="store_true", help="warp from the lines drawn on a canvas 3 times finer "
                     "(redraw.warp_to_edges), as before 2027-01-01; without it, from the line points themselves")
     tr.add_argument("--budget", type=float, default=50.0, help="the frame time aimed at, ms (printed only)")
+    tr.add_argument("--live", action="store_true", help="frames due at --fps, the detector in a process of its own "
+                    "and its results handed over late (K of --configs: frames between its starts, at least); "
+                    "measures the frame path and the age of the results")
+    tr.add_argument("--detector-threads", type=int, default=3, help="--live: threads of the detector's process")
     tr.add_argument("--models", type=Path, default=detect.MODELS_DIR)
     tr.add_argument("--out", type=Path, required=True, help="output folder (new or empty)")
 

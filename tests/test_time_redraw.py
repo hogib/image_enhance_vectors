@@ -50,3 +50,30 @@ def test_the_command_writes_a_summary_and_takes_an_unfinished_run_up_again(tmp_p
     with open(out / "summary.csv", newline="") as f:
         assert {r["config"] for r in csv.DictReader(f)} == {"1/1 every 1", "1/1 every 4"}
     assert cli.main(argv) == 2                       # a finished folder is not written over
+
+
+def test_live_the_detector_runs_beside_the_frames_and_its_results_arrive_late(tmp_path):
+    model = export(tmp_path, "toy", 160, 120)
+    rows = time_redraw.time_live(_frames(30), model, 1, 1, fps=50.0, detector_threads=1, warmup=2)
+    assert [r["frame"] for r in rows] == list(range(2, 30))
+    got = [r for r in rows if r["handed"]]
+    assert got and all(r["age"] >= 1 and r["detector_ms"] > 0 and r["turnaround_ms"] >= r["detector_ms"] for r in got)
+    assert all(r["age"] == 0 for r in rows if not r["handed"]) and rows[-1]["lines"] >= 1
+    summary = time_redraw.summarize_live([{"config": "c", **r} for r in rows], 50.0, 50.0)
+    assert summary[0]["results"] == len(got) and summary[0]["age_mean"] >= 1 and summary[0]["frame_ms_mean"] > 0
+    assert "| c |" in time_redraw.markdown_live(summary, 50.0, 50.0)
+
+
+def test_the_live_command_writes_its_summary(tmp_path):
+    images = tmp_path / "frames"
+    images.mkdir()
+    for i, f in enumerate(_frames(20)):
+        cv2.imwrite(str(images / f"frame{i:06d}.png"), f)
+    models = tmp_path / "models"
+    models.mkdir()
+    export(models, "toy", 160, 120)
+    out = tmp_path / "out"
+    assert cli.main(["time-redraw", "--images", str(images), "--frames", "20", "--corrected", "--model", "toy",
+                     "--models", str(models), "--configs", "1:2", "--warmup", "3", "--live", "--detector-threads", "1",
+                     "--fps", "50", "--out", str(out)]) == 0
+    assert (out / "DONE").exists() and "started again after 2 frames" in (out / "summary.md").read_text()

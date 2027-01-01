@@ -26,10 +26,17 @@ The redraw's strength at a point is gain * weight, so lines fade in and out over
 where no step is measured nothing is pulled. The weight follows the measured one over a few frames, so the pull
 does not change abruptly between frames. Bridges are not tracked: the redraw uses measured lines only.
 
+Late results: the detector may hand over lines of a frame `age` frames back (it runs beside the frames, not in
+their path). They are carried to the current frame by the motions fitted since (one similarity per frame, kept for
+`remember` frames) and then used as above; from the next frame on the picture pulls them like any tracked point. A
+tracked point that was outside the picture in the detector's frame was not looked at: that run neither confirms
+it nor counts as a miss, and it is supported as between detector frames.
+
 Position convention: (x, y) with pixel (i, j) centred at (j + 0.5, i + 0.5).
 """
 from __future__ import annotations
 
+from collections import deque
 from dataclasses import dataclass, field
 
 import cv2
@@ -196,32 +203,53 @@ def _at(m: np.ndarray, xy: np.ndarray) -> np.ndarray:
 class Steady:
     """The tracked lines of a video. Call `step` once per frame, in order."""
 
-    def __init__(self, sp: SteadyParams = SteadyParams()):
+    def __init__(self, sp: SteadyParams = SteadyParams(), remember: int = 0):
+        """`remember`: the oldest detector result `step` will be given, in frames (0: always the current frame's)."""
         self.sp = sp
+        self.motions: deque = deque(maxlen=max(int(remember), 1))   # pixel-index 2x3 per frame, newest last
+        self.remember = int(remember)
         self.tracks: list[Track] = []
         self.prev: np.ndarray | None = None
         self.next_id = 0
         self.stats: dict = {}
 
-    def _move(self, gray: np.ndarray) -> None:
-        self.stats["motion"] = "none"
-        if self.prev is None or not self.tracks:
-            return
+    def _motion(self, gray: np.ndarray) -> np.ndarray | None:
+        """The similarity (2x3, pixel indices) from the previous frame to this one; None if it cannot be fitted."""
         corners = cv2.goodFeaturesToTrack(self.prev, self.sp.features, 0.01, 8)
         if corners is None or len(corners) < 6:
-            return
+            return None
         moved, status, _ = cv2.calcOpticalFlowPyrLK(self.prev, gray, corners, None, winSize=(21, 21), maxLevel=3)
         good = status.ravel() == 1
         if good.sum() < 6:
-            return
+            return None
         m, inl = cv2.estimateAffinePartial2D(corners[good], moved[good], method=cv2.RANSAC,
                                              ransacReprojThreshold=1.5)
+        if m is not None:
+            self.stats["motion"] = f"{int(inl.sum())} of {int(good.sum())} corners"
+        return m
+
+    def _move(self, gray: np.ndarray) -> None:
+        self.stats["motion"] = "none"
+        if self.prev is None or not (self.tracks or self.remember):
+            return
+        m = self._motion(gray)
+        if self.remember:
+            self.motions.append(np.eye(2, 3) if m is None else m)
         if m is None:
             return
-        self.stats["motion"] = f"{int(inl.sum())} of {int(good.sum())} corners"
         for tr in self.tracks:
             c = tr.xy - 0.5                      # the fit is in pixel indices
             tr.xy = c @ m[:, :2].T + m[:, 2] + 0.5
+
+    def _since(self, age: int) -> np.ndarray:
+        """The motion (3x3, pixel indices) from the frame `age` frames back to the current one."""
+        if age > len(self.motions):
+            raise ValueError(f"a detector result {age} frames old, and the motions of {len(self.motions)} kept "
+                             f"(remember={self.remember})")
+        total = np.eye(3)
+        for m in list(self.motions)[len(self.motions) - age:]:
+            total = np.vstack([m, [0, 0, 1]]) @ total
+        return total
 
     def _without_doubles(self, tracks: list[Track], w: int, h: int) -> list[Track]:
         """Drops a line that runs along an older one for most of its length (two tracks of one edge)."""
@@ -239,33 +267,49 @@ class Steady:
                 keep.append(k)
         return [tracks[k] for k in sorted(keep)]
 
-    def _attach(self, xy: np.ndarray, weight: np.ndarray) -> bool:
-        """Joins new points to the end of a tracked line they continue; False if there is none."""
+    def _line_ends(self) -> dict:
+        """For `_attach`: every tracked line's two end points and the unit directions pointing out of them."""
+        n = len(self.tracks)
+        ends = {"n": 0, "tip": np.zeros((n + 16, 2, 2)), "out": np.zeros((n + 16, 2, 2)), "ok": np.zeros(n + 16, bool)}
+        for tr in self.tracks:
+            self._note_ends(ends, ends["n"], tr)
+        return ends
+
+    @staticmethod
+    def _note_ends(ends: dict, k: int, tr: Track) -> None:
+        if k >= len(ends["ok"]):
+            for key in ("tip", "out", "ok"):
+                ends[key] = np.concatenate([ends[key], np.zeros_like(ends[key])])
+        ends["n"] = max(ends["n"], k + 1)
+        ends["ok"][k] = len(tr.xy) >= 3
+        if len(tr.xy) >= 3:
+            for e, (tip, inner) in enumerate(((tr.xy[0], tr.xy[2]), (tr.xy[-1], tr.xy[-3]))):   # first, last point
+                out = tip - inner
+                ends["tip"][k, e], ends["out"][k, e] = tip, out / (np.hypot(*out) + 1e-9)
+
+    def _attach(self, xy: np.ndarray, weight: np.ndarray, ends: dict) -> bool:
+        """Joins new points to the end of a tracked line they continue; False if there is none. Of the ends within
+        reach that the stretch continues, the nearest; on a tie the first in the order of the lines, a line's
+        first point before its last, the stretch as given before turned round."""
         sp = self.sp
         reach = sp.near + 2 * sp.spacing
         cosmin = np.cos(np.deg2rad(sp.join_angle))
-        best = None
-        for tr in self.tracks:
-            if len(tr.xy) < 3:
-                continue
-            for at_end in (False, True):                     # the track's first point, its last point
-                tip = tr.xy[-1] if at_end else tr.xy[0]
-                out = tip - (tr.xy[-3] if at_end else tr.xy[2])          # pointing out of the track
-                out = out / (np.hypot(*out) + 1e-9)
-                for flip in (False, True):                   # the new stretch starts or ends at the tip
-                    q = xy[::-1] if flip else xy
-                    gap = float(np.hypot(*(q[0] - tip)))
-                    if gap > reach:
-                        continue
-                    along = q[min(2, len(q) - 1)] - q[0]
-                    along = along / (np.hypot(*along) + 1e-9)
-                    if out @ along < cosmin:
-                        continue
-                    if best is None or gap < best[0]:
-                        best = (gap, tr, at_end, flip)
-        if best is None:
+        n = ends["n"]
+        if n == 0:
             return False
-        _, tr, at_end, flip = best
+        step = min(2, len(xy) - 1)
+        start = np.stack([xy[0], xy[-1]])                            # the stretch as given, and turned round
+        along = np.stack([xy[step] - xy[0], xy[-1 - step] - xy[-1]])
+        along = along / (np.hypot(along[:, 0], along[:, 1]) + 1e-9)[:, None]
+        tip, out = ends["tip"][:n, :, None, :], ends["out"][:n, :, None, :]       # (line, which end, 1, xy)
+        gap = np.hypot(start[None, None, :, 0] - tip[..., 0], start[None, None, :, 1] - tip[..., 1])
+        cos = out[..., 0] * along[None, None, :, 0] + out[..., 1] * along[None, None, :, 1]
+        gap = np.where(ends["ok"][:n, None, None] & (gap <= reach) & (cos >= cosmin), gap, np.inf)
+        k = int(np.argmin(gap))
+        if not np.isfinite(gap.flat[k]):
+            return False
+        which, at_end, flip = k // 4, bool(k // 2 % 2), bool(k % 2)
+        tr = self.tracks[which]
         q, qw = (xy[::-1], weight[::-1]) if flip else (xy, weight)
         zero, yes = np.zeros(len(q)), np.ones(len(q), bool)   # new points: no strength yet, supported (just seen)
         if at_end:
@@ -278,10 +322,12 @@ class Steady:
             tr.gain, tr.sup = np.concatenate([zero, tr.gain]), np.concatenate([yes, tr.sup])
             if tr.missed is not None:
                 tr.missed = np.concatenate([zero.astype(np.int32), tr.missed])
+        self._note_ends(ends, which, tr)
         return True
 
-    def step(self, frame_gray: np.ndarray, detected: list[np.ndarray] | None) -> list[Track]:
-        """`frame_gray`: uint8 picture; `detected`: this frame's fitted lines, or None when the detector did not run."""
+    def step(self, frame_gray: np.ndarray, detected: list[np.ndarray] | None, age: int = 0) -> list[Track]:
+        """`frame_gray`: uint8 picture; `detected`: fitted lines handed over at this frame, or None when there are
+        none; `age`: how many frames back the frame they were fitted to lies (0: this frame)."""
         sp = self.sp
         h, w = frame_gray.shape
         gray = frame_gray.astype(np.float32)
@@ -310,6 +356,14 @@ class Steady:
         size = lambda tr: min(sp.support_points, len(tr.xy))
         measured_support = lambda tr: uniform_filter1d(tr.weight.astype(np.float64), size(tr),
                                                        mode="nearest") >= sp.weight_support
+        looked = None
+        if detected is not None and age > 0:
+            since = self._since(age)
+            detected = [(line - 0.5) @ since[:2, :2].T + since[:2, 2] + 0.5 for line in detected]
+            back = np.linalg.inv(since)
+            def looked(xy):                      # was the point inside the picture the detector saw?
+                then = (xy - 0.5) @ back[:2, :2].T + back[:2, 2] + 0.5
+                return (then[:, 0] >= 0) & (then[:, 0] <= w) & (then[:, 1] >= 0) & (then[:, 1] <= h)
         if detected is not None:
             near_detected = _near_map(detected, w, h)
             for tr in self.tracks:
@@ -326,18 +380,24 @@ class Steady:
                     if len(xy) >= 2:
                         stretches.append(xy)
             fresh = [(xy, weight) for xy, (_, weight, _) in zip(stretches, measure_all(gray, stretches, sp))]
+            ends = self._line_ends()
             for xy, weight in fresh:
-                if self._attach(xy, weight):
+                if self._attach(xy, weight, ends):
                     joined += 1
                 elif len(xy) >= sp.min_points:
                     self.tracks.append(Track(xy, weight, np.zeros(len(xy)), 0, self.next_id, np.ones(len(xy), bool)))
+                    self._note_ends(ends, len(self.tracks) - 1, self.tracks[-1])
                     self.next_id += 1
                     born += 1
             for tr in self.tracks:
                 before = tr.missed if tr.missed is not None else np.zeros(len(tr.xy), np.int32)
-                tr.missed = np.where(tr.sup, 0, before + 1).astype(np.int32)
+                seen = looked(tr.xy) if looked is not None else np.ones(len(tr.xy), bool)
+                tr.missed = np.where(tr.sup, 0, np.where(seen, before + 1, before)).astype(np.int32)
                 if sp.misses > 1:
                     tr.sup = tr.sup | ((tr.missed < sp.misses) & measured_support(tr))
+                if not seen.all():               # not looked at: supported as between detector frames
+                    between = measured_support(tr) & ((tr.missed < sp.misses) | (not sp.confirmed))
+                    tr.sup = np.where(seen, tr.sup, between)
         else:
             for tr in self.tracks:
                 tr.sup = measured_support(tr)

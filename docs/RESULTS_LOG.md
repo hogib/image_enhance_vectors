@@ -1124,3 +1124,68 @@ Real video (default, then direct):
   ends in `:canvas`, and `time-redraw` does unless given `--canvas`. Every run before this entry used the canvas
   warp under a spec with no such field; to repeat one, add `:canvas`. To watch on the held-out run: matches 20
   frames apart.
+
+## 2027-01-01: gate 3 and 5, the detector's lines handed over late: what the delay costs, and how late they are on the Pi 4
+
+**Built.** `steady.Steady.step(gray, detected, age)`: lines fitted to a frame `age` frames back are carried to the
+current frame by the similarities fitted since (kept for `remember` frames) and then used as before; a tracked
+point that was outside the picture in the detector's frame is neither confirmed nor missed by that run. The spec
+field `:dN` hands every result over N frames late (fixed, so runs repeat); without it nothing changes (the tracker's
+state on 120 harbour 01 frames is number for number what it was). Bridges are no longer computed for the tracked
+redraw (it never used them). `time-redraw --live` runs the detector in a process of its own with frames due at 20
+a second. On the way, the loop that joins new stretches to line ends became array operations, same output.
+
+**Scores with a fixed delay** (runs `2027-01-01-seabed-redraw-late`, `2027-01-01-gate2-real-late`; udap2, from
+`542e8fb` with the changes above uncommitted, patch in each run folder; network at 1/2, direct warp; the row 1/2
+every 5th on time repeats the earlier run's numbers).
+
+Seabed dev, 20 clips:
+
+| detector | delay | line P | line R | false px | held P | edge P | err × | width × | offset px | flicker × |
+|---|---|---|---|---|---|---|---|---|---|---|
+| every 10th | 0 | 0.658 | 0.820 | 563 | 0.311 | 0.747 | 0.990 | 0.497 | 0.679 | 1.005 |
+| every 10th | 5 | 0.661 | 0.777 | 527 | 0.337 | 0.748 | 0.990 | 0.524 | 0.682 | 1.004 |
+| every 10th | 10 | 0.660 | 0.722 | 493 | 0.368 | 0.748 | 0.991 | 0.555 | 0.691 | 1.004 |
+| every 5th | 0 | 0.626 | 0.843 | 667 | 0.243 | 0.747 | 0.990 | 0.496 | 0.673 | 1.006 |
+| every 5th | 5 | 0.633 | 0.797 | 613 | 0.233 | 0.748 | 0.990 | 0.524 | 0.686 | 1.005 |
+
+AQUALOC dev, nine stretches:
+
+| detector | delay | width at lines × | width at canny × | flicker × | matches 1 apart × | 5 apart × | 20 apart × | changed |
+|---|---|---|---|---|---|---|---|---|
+| every 10th | 0 | 0.848 | 0.865 | 1.013 | 0.980 | 0.935 | 0.893 | 0.31 |
+| every 10th | 5 | 0.863 | 0.878 | 1.011 | 0.981 | 0.931 | 0.896 | 0.28 |
+| every 10th | 10 | 0.881 | 0.890 | 1.010 | 0.982 | 0.935 | 0.892 | 0.25 |
+| every 5th | 0 | 0.846 | 0.864 | 1.017 | 0.981 | 0.925 | 0.890 | 0.32 |
+| every 5th | 5 | 0.864 | 0.876 | 1.014 | 0.979 | 0.925 | 0.905 | 0.29 |
+
+- **Delay costs coverage and nothing else.** Each frame of delay takes about 1 point of line recall on the seabed
+  set (0.820, 0.777, 0.722 at 0, 5, 10) and with it some sharpening (width 0.497, 0.524, 0.555 of eeye's; on real
+  video 0.848, 0.863, 0.881). Line precision, edge precision, the error against the sharp reference, flicker and
+  matches do not get worse: late lines are fewer, not wrong.
+- **Part of the loss is the clips' start:** with a delay of N nothing is drawn for the first N frames of a
+  300-frame clip and the fade-in follows, 2 to 5 % of the frames at N = 5 to 10. How much of the rest is the strip
+  at the leading border and how much lines carried off their edges has not been separated.
+- **The detector every 10th frame on time is as good as every 5th** on real video (width 0.848 against 0.846,
+  flicker lower, matches equal or higher) and a little lower in recall on the seabed set (0.820 against 0.843)
+  with higher precision (0.658 against 0.626). Every 10th had not been scored before.
+
+**How late on the Pi 4** (`time-redraw --live`, harbour 01 frames 1000 to 1299, network at 1/2 in its own process
+on 3 threads, the frame path on 1; runs `2027-01-01-time-redraw-pi4-live` before the join loop was rewritten and
+`-live2` after):
+
+| detector restarted | frame path, ms (mean, 95th) | frames a second reached | results a second | turnaround, ms (mean, 95th) |
+|---|---|---|---|---|
+| as soon as free | 191, 326 | 5.2 | 1.9 | 367, 414 |
+| 10 frames or more after its last start | 134, 197 | 7.4 | 0.7 | 345, 442 |
+
+- **A result is about 350 ms old when the tracker gets it: 7 frames at 20 a second.** The scores to read for the
+  Pi are therefore between the delay 5 and delay 10 rows: on the seabed set line recall about 0.76 and width about
+  0.54 of eeye's, against 0.82 and 0.50 on time.
+- **The frame path is 134 ms with the detector working beside it** (97 to 107 alone, serial run): the two compete
+  for the cores. 7.4 frames a second reached, not 20; at that rate the results were 3 frames old.
+- **Serial timing after the join loop** (run `2027-01-01-time-redraw-pi4-attach-t4`, 1/2 every 10, 4 threads): the
+  tracker's bookkeeping on a detector frame 65 ms (was 265), a detector frame 395 (was 622), the mean 136 (was 149).
+- **Where this leaves the 20 frames a second:** the detector no longer stands in the frame's way; what does is the
+  frame path itself, 2 to 3 times the budget in Python (warp 38, motion 25, measure 12, tracker 21, and the
+  hand-over on the frames that have one).

@@ -5,7 +5,8 @@ clock around each stage:
 
   gray             the corrected frame to grey levels
   detector         the network's edge probability at 1/S (detector frames only: every K-th)
-  lines: ridge, trace, fit, link, rest      lines fitted to the probability (detector frames only)
+  lines: ridge, trace, fit, link, rest      lines fitted to the probability (detector frames only; link, the
+                   bridges, is not run since 2027-01-01: the tracker does not use them)
   track: motion    corners followed from the previous frame and one similarity fitted
   track: measure   brightness profiles across every tracked point (twice per frame, all lines in one pass)
   track: doubles   lines lying along an older line dropped
@@ -18,11 +19,19 @@ Times are exclusive (a stage inside another is not counted twice). The first `wa
 counted. The correction by eeye before all this is a separate program; its own time per frame is taken from the
 summary it prints (time_eeye).
 
+Live (time_live): the detector and the line fitting run in a process of their own, as beside a camera: the frames
+come at `fps`, the frame's own path (gray, tracker, warp) never waits for the detector, a finished result is handed
+to the tracker at the next frame with its age in frames, and the detector is started again on the current frame
+(not sooner than K frames after its last start). What is measured: the frame path's time with the detector
+working on other cores, and how old its results are when they arrive. The output of such a run depends on the
+machine's timing and is not scored; scores come from a fixed delay (gate_real, the steady spec's :dN).
+
 Nothing here changes what the pipeline computes: the stages are the package's own functions, wrapped while a clip
 is timed and put back afterwards.
 """
 from __future__ import annotations
 
+import multiprocessing
 import tempfile
 import time
 from contextlib import contextmanager
@@ -77,7 +86,7 @@ def time_clip(frames: list[np.ndarray], model: Path, s: int, k: int, sigma: floa
                 with clock.stage("detector"):
                     p = net.probability(frame)
                 with clock.stage("lines: rest"):
-                    detected = redraw.lines_from_probability(p, s, lp).lines
+                    detected = redraw.lines_from_probability(p, s, lp, bridges=False).lines
             with clock.stage("track: rest"):
                 st.step(gray, detected)
             if direct:
@@ -93,6 +102,106 @@ def time_clip(frames: list[np.ndarray], model: Path, s: int, k: int, sigma: floa
                 rows.append({"frame": t, "detector_ran": int(ran), "stage": stage, "ms": 1000 * clock.t.get(stage, 0.0),
                              "lines": st.stats["lines"], "points": st.stats["points"]})
     return rows
+
+
+def _detector(conn, model: str, s: int, threads: int, lp: redraw.LineParams) -> None:
+    """The detector's process: for each (frame number, frame) received, the lines fitted to it and the time taken."""
+    cv2.setNumThreads(threads)
+    net = detect.Onnx(Path(model), s, 0.5, threads=threads)
+    conn.send("ready")
+    while True:
+        job = conn.recv()
+        if job is None:
+            return
+        t, frame = job
+        t0 = time.perf_counter()
+        lines = redraw.lines_from_probability(net.probability(frame), s, lp, bridges=False).lines
+        conn.send((t, lines, 1000 * (time.perf_counter() - t0)))
+
+
+def time_live(frames: list[np.ndarray], model: Path, s: int, k: int, sigma: float = 2.0, strength: float = 0.99, *,
+              fps: float = 20.0, threads: int = 1, detector_threads: int = 3, warmup: int = 10, remember: int = 64,
+              lp: redraw.LineParams = redraw.LineParams()) -> list[dict]:
+    """Rows, one per counted frame: ms (the frame's own path), behind_ms (how late the frame was started against
+    its time at `fps`), handed (a detector result was handed over at this frame), age (its age in frames),
+    detector_ms (what the detector's process took for it), turnaround_ms (from sending the frame to having the
+    result in the tracker), lines, points."""
+    cv2.setNumThreads(threads)
+    ctx = multiprocessing.get_context("spawn")
+    conn, far = ctx.Pipe()
+    worker = ctx.Process(target=_detector, args=(far, str(model), s, detector_threads, lp), daemon=True)
+    worker.start()
+    rows: list[dict] = []
+    try:
+        if conn.recv() != "ready":
+            raise RuntimeError("the detector's process did not start")
+        st = steady.Steady(remember=remember)
+        busy, last_start, sent_at = False, -k, 0.0
+        start = time.perf_counter()
+        for t, frame in enumerate(frames):
+            due = start + t / fps
+            wait = due - time.perf_counter()
+            if wait > 0:
+                time.sleep(wait)
+            t0 = time.perf_counter()
+            gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+            detected, age, detector_ms, turnaround = None, 0, 0.0, 0.0
+            if busy and conn.poll():
+                of, lines, detector_ms = conn.recv()
+                busy, turnaround = False, 1000 * (time.perf_counter() - sent_at)
+                if t - of <= min(remember, t):           # older than the motions kept: dropped
+                    detected, age = lines, t - of
+            st.step(gray, detected, age)
+            if not busy and t - last_start >= k:
+                conn.send((t, frame))
+                busy, last_start, sent_at = True, t, time.perf_counter()
+            redraw.warp_to_lines(frame, *st.edges(), sigma, strength)
+            t1 = time.perf_counter()
+            if t >= warmup:
+                rows.append({"frame": t, "ms": 1000 * (t1 - t0), "behind_ms": 1000 * max(t0 - due, 0.0),
+                             "handed": int(detected is not None), "age": age, "detector_ms": detector_ms,
+                             "turnaround_ms": turnaround, "lines": st.stats["lines"], "points": st.stats["points"]})
+        conn.send(None)
+        worker.join(timeout=30)
+    finally:
+        if worker.is_alive():
+            worker.terminate()
+    return rows
+
+
+def summarize_live(rows: list[dict], fps: float, budget_ms: float) -> list[dict]:
+    """Per config: the frame path's time, how far the frames fell behind, and the detector's results as they came."""
+    out = []
+    for config in sorted({r["config"] for r in rows}):
+        rs = [r for r in rows if r["config"] == config]
+        ms = np.array([float(r["ms"]) for r in rs])
+        got = [r for r in rs if int(r["handed"])]
+        col = lambda key: np.array([float(r[key]) for r in got]) if got else np.array([np.nan])
+        seconds = (int(rs[-1]["frame"]) - int(rs[0]["frame"]) + 1) / fps + float(rs[-1]["behind_ms"]) / 1000
+        out.append({"config": config, "frames": len(rs), "frame_ms_mean": float(ms.mean()),
+                    "frame_ms_p95": float(np.percentile(ms, 95)), "over_budget": float((ms > budget_ms).mean()),
+                    "behind_ms_last": float(rs[-1]["behind_ms"]), "frames_per_second": len(rs) / seconds,
+                    "results": len(got), "results_per_second": len(got) / seconds,
+                    "age_mean": float(col("age").mean()), "age_max": float(col("age").max()),
+                    "detector_ms_mean": float(col("detector_ms").mean()),
+                    "turnaround_ms_mean": float(col("turnaround_ms").mean()),
+                    "turnaround_ms_p95": float(np.percentile(col("turnaround_ms"), 95)),
+                    "lines": float(np.mean([int(r["lines"]) for r in rs])),
+                    "points": float(np.mean([int(r["points"]) for r in rs]))})
+    return out
+
+
+def markdown_live(summary: list[dict], fps: float, budget_ms: float) -> str:
+    lines = [f"Frames due at {fps:g} a second; budget {budget_ms:.0f} ms a frame.", "",
+             "| config | frame path, ms (mean, 95th) | frames over budget | frames a second reached | detector results "
+             "a second | their age, frames (mean, max) | detector, ms | turnaround, ms (mean, 95th) | lines | points |",
+             "|---|---|---|---|---|---|---|---|---|---|"]
+    for r in summary:
+        lines.append(f"| {r['config']} | {r['frame_ms_mean']:.1f}, {r['frame_ms_p95']:.1f} | {r['over_budget']:.2f} | "
+                     f"{r['frames_per_second']:.1f} | {r['results_per_second']:.2f} | {r['age_mean']:.1f}, "
+                     f"{r['age_max']:.0f} | {r['detector_ms_mean']:.0f} | {r['turnaround_ms_mean']:.0f}, "
+                     f"{r['turnaround_ms_p95']:.0f} | {r['lines']:.0f} | {r['points']:.0f} |")
+    return "\n".join(lines) + "\n"
 
 
 def time_eeye(raw: list[np.ndarray], fps: float, threads: int = 1) -> dict:

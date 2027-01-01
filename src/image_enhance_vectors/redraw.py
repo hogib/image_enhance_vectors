@@ -315,8 +315,8 @@ def link(lines: list[np.ndarray], p: np.ndarray, s: int, lp: LineParams) -> list
     return bridges
 
 
-def lines_from_probability(p: np.ndarray, s: int = 1, lp: LineParams = LineParams()) -> Lines:
-    """Fitted, linked lines at full resolution from an edge probability map at 1/s."""
+def lines_from_probability(p: np.ndarray, s: int = 1, lp: LineParams = LineParams(), bridges: bool = True) -> Lines:
+    """Fitted, linked lines at full resolution from an edge probability map at 1/s (bridges=False: lines only)."""
     b = int(np.ceil(lp.border / s))
     if b > 0:
         p = p.copy()
@@ -341,4 +341,4 @@ def lines_from_probability(p: np.ndarray, s: int = 1, lp: LineParams = LineParam
         centres = c.astype(np.float64)
         w = np.clip(_sample(p, centres), 0.05, 1.0) / 0.5
         lines.append(fit_chain(centres, w, lp.smooth) * s)
-    return Lines(lines, link(lines, p, s, lp))
+    return Lines(lines, link(lines, p, s, lp) if bridges else [])

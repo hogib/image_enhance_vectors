@@ -6,7 +6,7 @@ import cv2
 import numpy as np
 import pytest
 
-from image_enhance_vectors import cli, correct, gate_real
+from image_enhance_vectors import cli, correct, gate_real, redraw
 
 needs_ee_vis = pytest.mark.skipif(not os.access(correct.DEFAULT_EE_VIS, os.X_OK),
                                   reason="native/build/ee_vis not built (make -C native)")
@@ -41,16 +41,18 @@ def test_method_specs_are_parsed_and_bad_ones_refused():
     assert gate_real.Method.parse("unsharp:2:1.5").args == (2.0, 1.5)
     assert gate_real.Method.parse("lines:pidinet-tiny-l:2:2.5:0.99").args == ("pidinet-tiny-l", 2, 2.5, 0.99, "hysteresis")
     assert gate_real.Method.parse("lines:teed:1:2:0.5:dynamic").args == ("teed", 1, 2.0, 0.5, "dynamic")
-    assert gate_real.Method.parse("steady:teed:2:5:2:0.99").args == ("teed", 2, 5, 2.0, 0.99, "hysteresis", 1, True)
-    assert gate_real.Method.parse("steady:teed:2:5:2:0.99:single").args[5:] == ("single", 1, True)
-    assert gate_real.Method.parse("steady:teed:2:5:2:0.99:m2").args[5:] == ("hysteresis", 2, True)
-    assert gate_real.Method.parse("steady:teed:2:5:2:0.99:dynamic:m3").args[5:] == ("dynamic", 3, True)
-    assert gate_real.Method.parse("steady:teed:2:5:2:0.99:canvas").args[5:] == ("hysteresis", 1, False)
-    assert gate_real.Method.parse("steady:teed:2:5:2:0.99:m2:canvas").args[5:] == ("hysteresis", 2, False)
-    assert gate_real.Method.parse("steady:teed:2:5:2:0.99:direct").args[5:] == ("hysteresis", 1, True)
-    assert gate_real.Method.parse("steady:teed:2:5:2:0.99:dynamic:m3:direct").args[5:] == ("dynamic", 3, True)
+    assert gate_real.Method.parse("steady:teed:2:5:2:0.99").args == ("teed", 2, 5, 2.0, 0.99, "hysteresis", 1, True, 0)
+    assert gate_real.Method.parse("steady:teed:2:5:2:0.99:single").args[5:] == ("single", 1, True, 0)
+    assert gate_real.Method.parse("steady:teed:2:5:2:0.99:m2").args[5:] == ("hysteresis", 2, True, 0)
+    assert gate_real.Method.parse("steady:teed:2:5:2:0.99:dynamic:m3").args[5:] == ("dynamic", 3, True, 0)
+    assert gate_real.Method.parse("steady:teed:2:5:2:0.99:canvas").args[5:] == ("hysteresis", 1, False, 0)
+    assert gate_real.Method.parse("steady:teed:2:5:2:0.99:m2:canvas").args[5:] == ("hysteresis", 2, False, 0)
+    assert gate_real.Method.parse("steady:teed:2:5:2:0.99:direct").args[5:] == ("hysteresis", 1, True, 0)
+    assert gate_real.Method.parse("steady:teed:2:5:2:0.99:dynamic:m3:direct").args[5:] == ("dynamic", 3, True, 0)
+    assert gate_real.Method.parse("steady:teed:2:10:2:0.99:d5").args[5:] == ("hysteresis", 1, True, 5)
+    assert gate_real.Method.parse("steady:teed:2:10:2:0.99:single:m2:d7:canvas").args[5:] == ("single", 2, False, 7)
     for bad in ("unsharp:2", "warp:1:2", "lines:m:x:1:1", "eeye:1", "steady:m:2:0:2:1", "lines:m:1:2:1:direct",
-                "steady:m:2:5:2:1:direct:m2", "steady:m:2:5:2:1:canvas:direct"):
+                "steady:m:2:5:2:1:direct:m2", "steady:m:2:5:2:1:canvas:direct", "steady:m:2:5:2:1:d3:m2"):
         with pytest.raises(ValueError):
             gate_real.Method.parse(bad)
 
@@ -180,3 +182,26 @@ def test_an_interrupted_run_is_taken_up_again_and_keeps_finished_pieces(tmp_path
     with pytest.raises(RuntimeError):
         cli.main(argv[:-1] + [str(out2)])
     assert cli.main(argv[:-3] + ["unsharp:2:0.5", "--out", str(out2)]) == 2
+
+
+def test_a_delayed_detector_hands_its_lines_over_that_many_frames_late():
+    class Column:                                         # an edge probability: one vertical ridge at x = 80
+        def get(self, name, s, frame, t):
+            p = np.zeros(frame.shape[:2], np.float32)
+            p[:, 80] = 1.0
+            return cv2.GaussianBlur(p, (0, 0), 1.0) / cv2.GaussianBlur(p, (0, 0), 1.0).max()
+
+    g = np.full((120, 160), 60, np.uint8)
+    g[:, 80:] = 160
+    g = cv2.GaussianBlur(g, (0, 0), 1.5)
+    frame = cv2.cvtColor(np.clip(g + np.random.default_rng(0).integers(0, 6, g.shape), 0, 255).astype(np.uint8),
+                         cv2.COLOR_GRAY2BGR)
+    first = {}
+    for spec in ("steady:toy:1:10:2:0.99", "steady:toy:1:10:2:0.99:d3"):
+        run = gate_real.Runner(gate_real.Method.parse(spec), 160, 120, Column(), 0.5, redraw.LineParams())
+        for t in range(6):
+            run(frame)
+            if run.steady.tracks and spec not in first:
+                first[spec] = t
+        assert abs(np.median(run.steady.tracks[0].xy[:, 0]) - 80.0) < 1.0
+    assert first == {"steady:toy:1:10:2:0.99": 0, "steady:toy:1:10:2:0.99:d3": 3}
