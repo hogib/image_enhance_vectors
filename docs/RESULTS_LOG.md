@@ -944,3 +944,50 @@ when the tree was dirty, `uncommitted.patch`. Entries are drafted by Claude (Opu
   Picture measures do not move (edge P 0.742 to 0.748, err 0.990, width, offset, flicker level).
 - **Not taken.** Each allowed miss buys 1 to 2 points of recall for 4 to 5 of precision. The default stays 1; the
   option stays in the code, off. No real-video run was made with it.
+
+## 2027-01-01: gate 5, where the time goes: the tracked redraw stage by stage on the Raspberry Pi 4
+
+- **How:** `time-redraw` (`time_redraw.py`): the pipeline of `steady:...` as gate-real runs it, a clock around each
+  stage, times exclusive, 10 frames of warm-up. AQUALOC harbour 01 (dev), frames 1000 to 1299, 640×512,
+  strength 0.99, PiDiNet tiny-L. Clean tree `4d499f9` everywhere. Pi: Raspberry Pi 4 Model B Rev 1.5, ONNX Runtime
+  1.32.0, OpenCV 5.1.0, 48 °C at the start, 75 °C after the 4-thread run, `get_throttled` 0x80000 before and after
+  (the soft temperature limit was reached at some time since boot; no fan state recorded). udap2: Xeon w3-2435,
+  one thread, `nice -n 19`. Runs: `runs/2027-01-01-time-redraw-pi4-t4`, `-pi4-t1`, `-udap2-t1`.
+- **eeye itself is not the problem:** 1.1 ms per frame on the Pi with 4 threads, 3.2 ms with one (its own figure;
+  udap2 0.6 ms).
+- **Mean ms per frame, the whole redraw after eeye** (target 50):
+
+  | network | every | Pi 4, 4 threads | Pi 4, 1 thread | udap2, 1 thread |
+  |---|---|---|---|---|
+  | 1/1 | 1 | 2022 | 2587 | 321 |
+  | 1/1 | 5 | 860 | 981 | 140 |
+  | 1/2 | 5 | 546 | 586 | 93 |
+  | 1/2 | 10 | 467 | 495 | 83 |
+
+- **Pi 4, 4 threads, network at 1/2 every 10th frame, by stage** (ms; 43 lines and 1,086 points on average):
+
+  | stage | detector frames | frames between | mean |
+  |---|---|---|---|
+  | detector | 141 | | 14 |
+  | lines (ridge, trace, fit, link) | 106 | | 11 |
+  | track: motion | 30 | 32 | 31 |
+  | track: measure | 157 | 115 | 120 |
+  | track: doubles | 8 | 9 | 9 |
+  | track: rest (support, births, joins, fades) | 284 | 27 | 53 |
+  | canvas | 24 | 18 | 18 |
+  | warp | 213 | 211 | 211 |
+  | total | 961 | 412 | 467 |
+
+- **The network is not what stands in the way.** At 1/2 every 10th frame it is 14 ms of 467. The frames between
+  detector runs cost 412 ms, 8 times the budget: the warp 211, the profile measurement 115, the rest of the
+  tracker about 90.
+- **The Pi is 5 to 6 times slower than a udap2 core on these stages** (warp 211 against 47, measure 120 against
+  15, network at 1/2 141 against 21 with 4 threads), and threads hardly help outside the network (467 against
+  495).
+- **At 1/1 the network takes 564 ms with 4 threads** (1,146 with one): two runs a second at most, on all cores.
+- **Found on the way:** the line fitting spends 37 ms (1/2) to 194 ms (1/1) of a detector frame on bridges
+  (`link`), which the tracked redraw does not use; and a detector frame spends 284 ms in the tracker's own
+  bookkeeping for new lines. Both are Python loops.
+- **What 20 frames per second would need:** the warp and the measurement each cut about tenfold, the detector
+  frame's work moved off the frame's path (another core, results arriving late), and the tracker's bookkeeping
+  in native code. Hypothesis 4 fails as the code stands, by a factor of 9 at the cheapest setting measured.
