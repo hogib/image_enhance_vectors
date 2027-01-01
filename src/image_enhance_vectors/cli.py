@@ -8,6 +8,7 @@
   image-enhance-vectors time-stages ...   wall time of each stage of arm E, one setting per scale (timing.py)
   image-enhance-vectors time-track ...    wall time of each stage of the tracked arm over clips (timing.py)
   image-enhance-vectors gate-real ...     ways of sharpening compared on real dev video (gate_real.py)
+  image-enhance-vectors score-redraw ...  the same ways against truth on synthetic seabed video (score_redraw.py)
 
 Every command writes into OUT.tmp, with provenance.json and a run.log to tail -f, and renames it to OUT with a DONE
 file at the end. It exits nonzero if it produced nothing.
@@ -28,7 +29,7 @@ from pathlib import Path
 
 import cv2
 
-from . import correct, detect, gate_real, redraw, refine, runinfo, score, score_refine, score_video, synth, synth_video, timing, track
+from . import correct, detect, gate_real, redraw, refine, runinfo, score, score_redraw, score_refine, score_video, synth, synth_video, timing, track
 from .frames import sha256_file
 
 
@@ -519,6 +520,105 @@ def cmd_gate_real(args: argparse.Namespace, argv: list[str]) -> int:
     return 0
 
 
+def _redraw_clip(name: str, set_dir: Path, tmp: Path, methods: list, models: Path, ema: float, lp, d: float,
+                 min_contrast: float, border: float, frames: int, samples: bool) -> tuple[str, int]:
+    rows = score_redraw.run_clip(set_dir / name, methods, models, ema, lp, d=d, min_contrast=min_contrast,
+                                 border=border, frames=frames, samples=tmp / "samples" if samples else None)
+    rows = [{"clip": name, **r} for r in rows]
+    target = tmp / "pieces" / f"{name}.csv"
+    part = target.with_suffix(".csv.part")
+    score.write_csv(part, rows)
+    part.rename(target)
+    return name, len(rows)
+
+
+def cmd_score_redraw(args: argparse.Namespace, argv: list[str]) -> int:
+    try:
+        methods = [gate_real.Method.parse(m) for m in args.methods]
+        names = score_video.list_clips(args.set)
+        made = json.loads((args.set / "provenance.json").read_text())["parameters"]
+    except (ValueError, FileNotFoundError, KeyError) as e:
+        print(e, file=sys.stderr)
+        return 2
+    if made.get("profile") != "seabed" or made.get("split") != "dev":
+        print(f"{args.set} is not a development set of profile seabed (profile {made.get('profile')}, split "
+              f"{made.get('split')}); held-out sets are not scored before the freeze", file=sys.stderr)
+        return 2
+    if "eeye" not in args.methods:
+        methods.insert(0, gate_real.Method.parse("eeye"))
+    names = names[: args.clips] if args.clips else names
+    lp = redraw.LineParams()
+    params = {"set": str(args.set), "clips": names, "frames": args.frames, "methods": [m.spec for m in methods],
+              "ema": args.ema, "samples": args.samples, "line_params": lp.__dict__, "d": args.d,
+              "min_contrast": args.min_contrast, "border_px": args.border, "pull": score_redraw.PULL,
+              "edge_canny": list(score_redraw.EDGE_CANNY), "edge_tol_px": score_redraw.EDGE_TOL,
+              "points_max": score_redraw.POINTS_MAX, "models": str(args.models), "opencv_threads": 1}
+    if not names:
+        print(f"{args.set} has no clips", file=sys.stderr)
+        return 2
+    try:
+        tmp, resumed = runinfo.start_or_resume(args.out, params)
+    except FileExistsError as e:
+        print(e, file=sys.stderr)
+        return 2
+    inputs = [{"path": str(args.set / "provenance.json"), "sha256": sha256_file(args.set / "provenance.json")},
+              {"path": str(correct.DEFAULT_EE_VIS), "sha256": sha256_file(correct.DEFAULT_EE_VIS)}]
+    inputs += [{"path": str(args.set / n / "truth.npz"), "sha256": sha256_file(args.set / n / "truth.npz")}
+               for n in names]
+    for name, scale in sorted({(m.args[0], m.args[1]) for m in methods if m.kind in ("lines", "steady")}):
+        try:
+            path = detect.model_path(name, made["width"], made["height"], scale, args.models)
+        except FileNotFoundError as e:
+            print(e, file=sys.stderr)
+            return 2
+        inputs.append({"path": str(path), "sha256": sha256_file(path)})
+    prov = runinfo.provenance(argv, params, inputs)
+    if resumed:
+        prov["resumed_from"] = json.loads((tmp / "provenance.json").read_text()).get("started")
+    runinfo.write_provenance(tmp, prov)
+    log = runinfo.Log(tmp / "run.log")
+    (tmp / "pieces").mkdir(exist_ok=True)
+    if args.samples:
+        (tmp / "samples").mkdir(exist_ok=True)
+    todo = [n for n in names if not (tmp / "pieces" / f"{n}.csv").exists()]
+    log(f"score-redraw: {len(names)} clips ({len(names) - len(todo)} already there), {len(methods)} methods, "
+        f"{args.frames or 'all'} frames each, into {tmp}")
+    job = functools.partial(_redraw_clip, set_dir=args.set, tmp=tmp, methods=methods, models=args.models,
+                            ema=args.ema, lp=lp, d=args.d, min_contrast=args.min_contrast, border=args.border,
+                            frames=args.frames, samples=args.samples)
+    t0 = time.monotonic()
+    done = 0
+
+    def record(name: str, n_rows: int) -> None:
+        nonlocal done
+        done += 1
+        elapsed = time.monotonic() - t0
+        log(f"clip {name}: {n_rows} rows ({done}/{len(todo)} of this run); elapsed {runinfo.fmt_s(elapsed)}, "
+            f"ETA {runinfo.fmt_s(elapsed / done * (len(todo) - done))}")
+
+    if args.workers > 1 and len(todo) > 1:
+        with ProcessPoolExecutor(max_workers=args.workers, mp_context=multiprocessing.get_context("spawn")) as ex:
+            for fut in as_completed([ex.submit(job, n) for n in todo]):
+                record(*fut.result())
+    else:
+        for n in todo:
+            record(*job(n))
+    rows = []
+    for n in names:
+        with open(tmp / "pieces" / f"{n}.csv", newline="") as f:
+            rows += list(csv.DictReader(f))
+    summary = score_redraw.summarize(rows)
+    if not rows or not summary:
+        log("score-redraw: nothing produced")
+        return 1
+    score.write_csv(tmp / "summary.csv", summary)
+    (tmp / "summary.md").write_text(score_redraw.markdown(summary))
+    log("summary:\n" + score_redraw.markdown(summary))
+    prov["n_rows"] = len(rows)
+    runinfo.finish(tmp, args.out, prov, log)
+    return 0
+
+
 def cmd_time_stages(args: argparse.Namespace, argv: list[str]) -> int:
     try:
         names = score.list_scenes(args.set)
@@ -791,8 +891,26 @@ def main(argv: list[str] | None = None) -> int:
     gr.add_argument("--samples", action="store_true", help="also save each method's middle frame of each stretch")
     gr.add_argument("--out", type=Path, required=True, help="output folder (new or empty)")
 
+    sr = sub.add_parser("score-redraw", help="ways of sharpening against truth and a sharp reference on a synthetic "
+                                             "seabed dev set; a rerun with the same arguments takes an unfinished "
+                                             "run up again")
+    sr.add_argument("--set", type=Path, required=True, help="a finished set from synth-video --profile seabed")
+    sr.add_argument("--methods", nargs="+", required=True, help="as for gate-real (eeye alone is always included)")
+    sr.add_argument("--clips", type=int, default=0, help="only the first N clips (0: all)")
+    sr.add_argument("--frames", type=int, default=0, help="only the first N frames of each clip (0: all)")
+    sr.add_argument("--d", type=float, default=2.0, help="matching tolerance for lines, px")
+    sr.add_argument("--min-contrast", type=float, default=8.0)
+    sr.add_argument("--border", type=float, default=4.0)
+    sr.add_argument("--ema", type=float, default=0.5)
+    sr.add_argument("--models", type=Path, default=detect.MODELS_DIR)
+    sr.add_argument("--workers", type=int, default=1)
+    sr.add_argument("--samples", action="store_true", help="also save each method's middle frame and the reference")
+    sr.add_argument("--out", type=Path, required=True, help="output folder (new or empty)")
+
     args = ap.parse_args(argv)
     full_argv = ["image-enhance-vectors", *argv]
+    if args.cmd == "score-redraw":
+        return cmd_score_redraw(args, full_argv)
     if args.cmd == "gate-real":
         return cmd_gate_real(args, full_argv)
     if args.cmd == "time-track":

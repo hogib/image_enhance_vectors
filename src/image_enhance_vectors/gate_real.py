@@ -115,6 +115,8 @@ class Runner:
         self.probs = probs
         self.t = -1
         self.info: dict = {}
+        self.canvas: np.ndarray | None = None      # the edge points the last frame was warped toward (None: no warp)
+        self.held: np.ndarray | None = None        # steady only: every tracked line, pulling or not
         self.steady = steady.Steady() if m.kind == "steady" else None
         if m.kind in ("lines", "steady"):
             self.lp = replace(lp, finder=m.args[-1])
@@ -129,19 +131,23 @@ class Runner:
         if k == "cannywarp":
             edges = detect.Canny(1, a[0], a[1])(cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY))
             self.info = {"edge_px": int((edges > 0).sum())}
-            return redraw.warp_to_edges(frame, redraw.mask_canvas(edges), a[2], a[3])
+            self.canvas = redraw.mask_canvas(edges)
+            return redraw.warp_to_edges(frame, self.canvas, a[2], a[3])
         if k == "steady":
             detected = None
             if self.t % a[2] == 0:
                 detected = redraw.lines_from_probability(self.probs.get(a[0], a[1], frame, self.t), a[1], self.lp).lines
             self.steady.step(cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY), detected)
             self.info = {"lines": self.steady.stats["lines"]}
-            return redraw.warp_to_edges(frame, self.steady.canvas(self.w, self.h), a[3], a[4])
+            self.canvas = self.steady.canvas(self.w, self.h)
+            self.held = self.steady.canvas(self.w, self.h, 1, strength=False)
+            return redraw.warp_to_edges(frame, self.canvas, a[3], a[4])
         p = self.probs.get(a[0], a[1], frame, self.t)
         self.p = p if self.p is None else self.ema * self.p + (1 - self.ema) * p
         lines = redraw.lines_from_probability(self.p, a[1], self.lp)
         self.info = {"lines": len(lines.lines), "bridges": len(lines.bridges)}
-        return redraw.warp_to_edges(frame, lines.canvas(self.w, self.h), a[2], a[3])
+        self.canvas = lines.canvas(self.w, self.h)
+        return redraw.warp_to_edges(frame, self.canvas, a[2], a[3])
 
 
 def sharpness(frame: np.ndarray) -> tuple[float, float]:
@@ -190,6 +196,19 @@ def step_stats(prof: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     over = np.maximum(prof.max(axis=1) - hi, 0) + np.maximum(lo - prof.min(axis=1), 0)
     safe = np.maximum(height, 1e-6)
     return height, safe / np.maximum(slope, 1e-6), over
+
+
+def step_offset(prof: np.ndarray) -> np.ndarray:
+    """Per profile: where its steepest slope is, in pixels from the profile's centre along its direction."""
+    k = np.argmax(np.abs(np.diff(prof, axis=1)), axis=1)
+    return (PROFILE_T[k] + PROFILE_T[k + 1]) / 2
+
+
+def pixel_mask(canvas: np.ndarray, h: int, w: int, least: int = 1) -> np.ndarray:
+    """A warp canvas (finer than the picture by an odd factor) as a mask of picture pixels holding an edge point
+    of value `least` or more."""
+    ss = canvas.shape[0] // h
+    return canvas.reshape(h, ss, w, ss).max(axis=(1, 3)) >= least
 
 
 def features(orb: cv2.ORB, frame: np.ndarray) -> tuple[np.ndarray, np.ndarray | None]:

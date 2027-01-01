@@ -293,11 +293,12 @@ class Steady:
         self.prev = frame_gray
         return self.tracks
 
-    def canvas(self, w: int, h: int, ss: int = 3) -> np.ndarray:
-        """Edge points for redraw.warp_to_edges, each with its strength gain * weight."""
+    def canvas(self, w: int, h: int, ss: int = 3, strength: bool = True) -> np.ndarray:
+        """Edge points for redraw.warp_to_edges, each with its strength gain * weight; with strength=False every
+        tracked point at full value, whether it pulls or not."""
         out = np.zeros((h * ss, w * ss), np.uint8)
         for tr in self.tracks:
-            value = np.round(255 * tr.gain * tr.weight)
+            value = np.round(255 * tr.gain * tr.weight) if strength else np.full(len(tr.xy), 255.0)
             pts = np.round((tr.xy * ss - 0.5) * 16).astype(np.int32)
             for a in range(len(pts) - 1):
                 v = int(max(value[a], value[a + 1]))
