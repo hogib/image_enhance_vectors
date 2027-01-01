@@ -86,6 +86,21 @@ def test_a_tracked_line_the_detector_no_longer_sees_fades_even_if_a_step_is_ther
     assert gains == [0.8, 0.6, 0.4, 0.2]
 
 
+def test_a_line_the_detector_stops_confirming_goes_with_the_detector_on_every_fifth_frame():
+    gone_at = {}
+    for confirmed in (True, False):
+        st = steady.Steady(steady.SteadyParams(confirmed=confirmed))
+        for t in range(6):                               # seen at frames 0 and 5, at full strength by then
+            st.step(_scene(0.0), [_vline(80.0)] if t % 5 == 0 else None)
+        assert np.all(st.tracks[0].gain == 1.0)
+        for t in range(6, 40):                           # the step stays in the picture; the detector sees nothing
+            st.step(_scene(0.0), [] if t % 5 == 0 else None)
+            if not st.tracks:
+                gone_at[confirmed] = t
+                break
+    assert gone_at == {True: 14}                         # five frames of fading from frame 10; without: never
+
+
 def test_redraw_strength_follows_gain_and_weight():
     st = steady.Steady()
     img = _scene(0.0, streak=True)

@@ -18,8 +18,9 @@ Each tracked line is a chain of points about `spacing` pixels apart. Every frame
                the stretches of detected lines that no tracked line covers join the end of a tracked line they
                continue, or become new tracked lines;
   4. fade      each point's `gain` rises by 1 / ramp per frame while it is supported and falls by as much while it
-               is not (between detector frames support is the measured step alone); ends whose gain has fallen to
-               0 are cut, and a line is dropped when nothing of it is left or too little is inside the picture.
+               is not (between detector frames support is the measured step, for points the detector confirmed
+               when it last ran; a point it did not confirm keeps fading until it runs again); ends whose gain has
+               fallen to 0 are cut, and a line is dropped when nothing of it is left or too little is inside the picture.
 The redraw's strength at a point is gain * weight, so lines fade in and out over `ramp` frames and never pop, and
 where no step is measured nothing is pulled. The weight follows the measured one over a few frames, so the pull
 does not change abruptly between frames. Bridges are not tracked: the redraw uses measured lines only.
@@ -56,6 +57,10 @@ class SteadyParams:
     w_ramp: float = 10.0     # and one this wide has none: a slow ramp of brightness is not an edge
     weight_support: float = 0.15  # between detector frames: weight (averaged over the neighbourhood) at or above
                                   # this is support
+    confirmed: bool = True   # between detector frames only points the detector confirmed when it last ran are
+                             # supported. Without it a line the detector no longer sees loses one step of its
+                             # fade per detector frame and gains one on every frame between, and never goes
+                             # (seabed set, 2027-01-01: 761 such points per frame against 75, detector every 5th)
     ramp: int = 5            # frames for a line to fade in or out
     min_points: int = 5      # shortest line kept or born
     features: int = 300      # corners followed for the motion
@@ -69,6 +74,7 @@ class Track:
     age: int = 0
     ident: int = 0
     sup: np.ndarray | None = None  # within a step: which points are supported
+    conf: np.ndarray | None = None # (N,) whether the detector confirmed each point when it last ran (None: all)
 
 
 def resample(line: np.ndarray, spacing: float) -> np.ndarray:
@@ -235,6 +241,8 @@ class Steady:
                 continue
             first, last = np.argmax(inside), len(inside) - np.argmax(inside[::-1])
             tr.xy, tr.weight, tr.gain = tr.xy[first:last], tr.weight[first:last], tr.gain[first:last]
+            if tr.conf is not None:
+                tr.conf = tr.conf[first:last]
             offset, _ = measure(gray, tr.xy, sp)
             # points move only across the line, by the measured offset (smoothed along the line, zero where no
             # step is measured). The line is not fitted again: smoothing a curve every frame shrinks and rounds it
@@ -270,9 +278,13 @@ class Steady:
                     self.tracks.append(Track(xy, weight, np.zeros(len(xy)), 0, self.next_id, np.ones(len(xy), bool)))
                     self.next_id += 1
                     born += 1
+            for tr in self.tracks:
+                tr.conf = tr.sup.copy()
         else:
             for tr in self.tracks:
                 tr.sup = uniform_filter1d(tr.weight.astype(np.float64), size(tr), mode="nearest") >= sp.weight_support
+                if sp.confirmed and tr.conf is not None:
+                    tr.sup &= tr.conf
         kept = []
         for tr in self.tracks:
             ok = tr.sup
@@ -284,6 +296,8 @@ class Steady:
                 continue
             first, last = np.argmax(alive), len(alive) - np.argmax(alive[::-1])     # faded ends are cut
             tr.xy, tr.weight, tr.gain = tr.xy[first:last], tr.weight[first:last], tr.gain[first:last]
+            if tr.conf is not None:
+                tr.conf = tr.conf[first:last]
             tr.sup = None
             if len(tr.xy) >= sp.min_points:
                 kept.append(tr)

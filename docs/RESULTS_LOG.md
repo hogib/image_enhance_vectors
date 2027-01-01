@@ -866,3 +866,48 @@ when the tree was dirty, `uncommitted.patch`. Entries are drafted by Claude (Opu
   rise from 833 to 2,284 per frame, while the picture measures hardly move. Cause unknown (suspects: the looser
   keep rule between detector frames; objects with parallax leaving the one whole-frame motion). To be diagnosed
   before anything else, since the claim rests on this setting.
+
+## 2027-01-01: gate 4, why the tracker drew more wrong lines with the network on every 5th frame, and the repair
+
+- **Diagnosis** (`runs/2027-01-01-seabed-diag-false-lines`, the one-off script is in the folder; same 20 clips,
+  tree `454901a`, 9 min): every point the tracked redraw pulls toward, put in a class against truth (on a strong
+  true edge within 2 px; excused; on texture inside an object; beside a true edge, 2 to 6 px; far), with the
+  network run on every frame as a test of whether it would confirm the point. Points per frame:
+
+  | | network every frame | every 5th |
+  |---|---|---|
+  | on a true edge | 672 | 689 |
+  | beside | 79 | 101 |
+  | far | 328 | 991 |
+  | far, not confirmed by the network on that frame | 75 | 761 |
+  | far, share older than 25 frames | 0.42 | 0.77 |
+
+- **Cause: the keep rule.** On a detector frame an unconfirmed point lost one step of its fade; on each frame
+  between it gained one whenever a step was measured under it. With the network on every 5th frame that is one
+  down and four up: a line the network saw once on texture never went. Not parallax (points beside an edge
+  hardly rise; under 0.5 % of them are next to an object with parallax), not drift between detector frames (the
+  counts are flat over the five frames of a cycle), not caustics (the off-truth share per clip runs from 0.03 to
+  0.76 with no relation to caustic amplitude).
+- **The 40 % off truth with the network on every frame is mostly the network's:** 77 % of the far points are
+  confirmed by it on that frame. Only a quarter of the far points have a Canny edge (1.0, 40) of the sharp
+  reference within 1.5 px, so "they are ripples that exist" is not supported; most sit on weak steps of the
+  background texture.
+- **Repair** (`steady.SteadyParams.confirmed`, on by default): each point remembers whether the network confirmed
+  it when it last ran; between detector frames only those points are supported. Test added; 224 pass.
+- **Rerun** (`runs/2027-01-01-seabed-redraw-confirmed`, tree `454901a` plus the uncommitted repair, patch in the
+  folder; then the diagnosis again, `runs/2027-01-01-seabed-diag-false-lines-confirmed`). Strength 0.99; before
+  the repair in brackets:
+
+  | method | line P | line R | false line px | held P | edge P | err | width, px | offset, px | flicker |
+  |---|---|---|---|---|---|---|---|---|---|
+  | tracked, network every frame | 0.592 | 0.915 | 833 | 0.042 | 0.746 | 0.989 | 2.14 | 0.647 | 1.010 |
+  | every 5th | 0.596 (0.347) | 0.901 (0.917) | 808 (2284) | 0.068 | 0.743 (0.722) | 0.989 | 2.12 | 0.652 | 1.009 |
+  | at 1/2, every 5th | 0.626 (0.369) | 0.843 (0.897) | 667 (2025) | 0.243 | 0.748 (0.730) | 0.990 | 2.19 | 0.675 | 1.008 |
+
+  Far points per frame at every 5th: 347 (991), of them not confirmed on that frame 162 (761).
+- **The network on every 5th frame now matches every frame** on every measure (recall 1.4 points lower). This is
+  the setting the claim rests on; on this set the claim holds.
+- **At half size the repair costs recall:** 0.843 against 0.897 before, and a quarter of the held, non-pulling
+  line pixels are now on true edges (0.243; 0.002 before): true lines the half-size network misses on one run
+  fade until the next. A softer rule (fade only after two missed runs) is the thing to try if half size is
+  needed for speed.
