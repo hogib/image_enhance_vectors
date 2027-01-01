@@ -30,7 +30,7 @@ from pathlib import Path
 
 import cv2
 
-from . import correct, detect, gate_real, redraw, refine, runinfo, score, score_redraw, score_refine, score_video, synth, synth_video, time_redraw, timing, track
+from . import correct, detect, gate_real, intervals, redraw, refine, runinfo, score, score_redraw, score_refine, score_video, synth, synth_video, time_redraw, timing, track
 from .frames import sha256_file
 
 
@@ -387,6 +387,14 @@ def cmd_time_track(args: argparse.Namespace, argv: list[str]) -> int:
     return 0
 
 
+FREEZE_RECORD = Path(__file__).resolve().parents[2] / "docs" / "FREEZE.md"
+
+
+def _held_out_open(args: argparse.Namespace) -> bool:
+    """Held-out data may be read only when the run asks for it by name and the freeze is on record."""
+    return bool(getattr(args, "held_out", False)) and FREEZE_RECORD.exists()
+
+
 def _real_piece(text: str) -> tuple[Path, str, int]:
     split, seq, start = text.rsplit(":", 2)
     return Path(split), seq, int(start)
@@ -426,9 +434,9 @@ def cmd_gate_real(args: argparse.Namespace, argv: list[str]) -> int:
     for split, seq, start in args.pieces:
         rec = json.loads(split.read_text())
         info = rec["sequences"].get(seq)
-        if info is None or info["split"] != "dev":
+        if info is None or (info["split"] != "dev" and not _held_out_open(args)):
             print(f"{split}: sequence {seq} is not a development sequence; held-out data is not opened before the "
-                  "freeze", file=sys.stderr)
+                  "freeze (after it: --held-out, with docs/FREEZE.md in place)", file=sys.stderr)
             return 2
         if start < 0 or args.frames < max(gate_real.GAPS) + 2 or start + args.frames > info["frames"]:
             print(f"{split}:{seq}: frames {start} to {start + args.frames} do not fit ({info['frames']} frames, at "
@@ -515,7 +523,15 @@ def cmd_gate_real(args: argparse.Namespace, argv: list[str]) -> int:
     score.write_csv(tmp / "summary.csv", summary)
     (tmp / "summary.md").write_text(gate_real.markdown(summary))
     log("ratios to eeye:\n" + gate_real.markdown(summary))
+    table = intervals.bootstrap(rows, "piece", gate_real.summary_of, skip_nan=False, versus=args.versus)
+    score.write_csv(tmp / "intervals.csv", table)
+    with_intervals = (intervals.markdown(table, gate_real.INTERVAL_COLUMNS) + "\n"
+                      + intervals.markdown_versus(table, gate_real.INTERVAL_COLUMNS))
+    (tmp / "summary_intervals.md").write_text(with_intervals)
+    log("with intervals:\n" + with_intervals)
     prov["n_rows"] = len(rows)
+    prov["intervals"] = {"versus": args.versus, "unit": "piece", "draws": 2000, "seed": 0}
+    prov["held_out"] = bool(args.held_out)
     prov["frames_sha256_this_run"] = hashes
     runinfo.finish(tmp, args.out, prov, log)
     return 0
@@ -541,9 +557,10 @@ def cmd_score_redraw(args: argparse.Namespace, argv: list[str]) -> int:
     except (ValueError, FileNotFoundError, KeyError) as e:
         print(e, file=sys.stderr)
         return 2
-    if made.get("profile") != "seabed" or made.get("split") != "dev":
+    if made.get("profile") != "seabed" or (made.get("split") != "dev" and not _held_out_open(args)):
         print(f"{args.set} is not a development set of profile seabed (profile {made.get('profile')}, split "
-              f"{made.get('split')}); held-out sets are not scored before the freeze", file=sys.stderr)
+              f"{made.get('split')}); held-out sets are not scored before the freeze (after it: --held-out, with "
+              "docs/FREEZE.md in place)", file=sys.stderr)
         return 2
     if "eeye" not in args.methods:
         methods.insert(0, gate_real.Method.parse("eeye"))
@@ -615,7 +632,15 @@ def cmd_score_redraw(args: argparse.Namespace, argv: list[str]) -> int:
     score.write_csv(tmp / "summary.csv", summary)
     (tmp / "summary.md").write_text(score_redraw.markdown(summary))
     log("summary:\n" + score_redraw.markdown(summary))
+    table = intervals.bootstrap(rows, "clip", score_redraw.summary_of, skip_nan=True, versus=args.versus)
+    score.write_csv(tmp / "intervals.csv", table)
+    with_intervals = (intervals.markdown(table, score_redraw.INTERVAL_COLUMNS) + "\n"
+                      + intervals.markdown_versus(table, score_redraw.INTERVAL_COLUMNS))
+    (tmp / "summary_intervals.md").write_text(with_intervals)
+    log("with intervals:\n" + with_intervals)
     prov["n_rows"] = len(rows)
+    prov["intervals"] = {"versus": args.versus, "unit": "clip", "draws": 2000, "seed": 0}
+    prov["held_out"] = bool(args.held_out)
     runinfo.finish(tmp, args.out, prov, log)
     return 0
 
@@ -1007,6 +1032,10 @@ def main(argv: list[str] | None = None) -> int:
     gr.add_argument("--pieces", type=_real_piece, nargs="+", required=True, metavar="SPLIT.json:SEQ:START",
                     help="stretches: a split record, a development sequence in it, the first frame")
     gr.add_argument("--frames", type=int, default=300, help="frames per stretch")
+    gr.add_argument("--held-out", action="store_true", help="open held-out sequences; refused unless "
+                    "docs/FREEZE.md exists")
+    gr.add_argument("--versus", default="eeye", help="the method every other one's paired difference is taken "
+                    "from in intervals.csv (bootstrap over the stretches)")
     gr.add_argument("--methods", nargs="+", required=True,
                     help="unsharp:SIGMA:AMOUNT, cannywarp:CSIGMA:LOW:SIGMA:STRENGTH, lines:MODEL:S:SIGMA:STRENGTH, "
                          "steady:MODEL:S:K:SIGMA:STRENGTH "
@@ -1025,6 +1054,10 @@ def main(argv: list[str] | None = None) -> int:
                                              "seabed dev set; a rerun with the same arguments takes an unfinished "
                                              "run up again")
     sr.add_argument("--set", type=Path, required=True, help="a finished set from synth-video --profile seabed")
+    sr.add_argument("--held-out", action="store_true", help="score a held-out set; refused unless "
+                    "docs/FREEZE.md exists")
+    sr.add_argument("--versus", default="eeye", help="the method every other one's paired difference is taken "
+                    "from in intervals.csv (bootstrap over the clips)")
     sr.add_argument("--methods", nargs="+", required=True, help="as for gate-real (eeye alone is always included)")
     sr.add_argument("--clips", type=int, default=0, help="only the first N clips (0: all)")
     sr.add_argument("--frames", type=int, default=0, help="only the first N frames of each clip (0: all)")

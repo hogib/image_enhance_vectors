@@ -224,3 +224,17 @@ def test_a_delayed_detector_hands_its_lines_over_that_many_frames_late():
         out = run(frame)
     assert abs(np.median(run.steady.tracks[0].xy[:, 0]) - 80.0) < 1.0
     assert out.shape == frame.shape and np.abs(out.astype(int) - frame).max() > 3
+
+
+def test_held_out_data_opens_only_when_asked_for_by_name_with_the_freeze_on_record(tmp_path, capsys, monkeypatch):
+    import argparse
+    split = _write_sequence(tmp_path)
+    monkeypatch.setattr(cli, "FREEZE_RECORD", tmp_path / "no-such-FREEZE.md")
+    code = cli.main(["gate-real", "--pieces", f"{split}:02:0", "--frames", "24", "--methods", "unsharp:2:1",
+                     "--held-out", "--out", str(tmp_path / "out")])
+    assert code == 2 and "not a development sequence" in capsys.readouterr().err
+    record = tmp_path / "FREEZE.md"
+    record.write_text("frozen\n")
+    monkeypatch.setattr(cli, "FREEZE_RECORD", record)
+    assert cli._held_out_open(argparse.Namespace(held_out=True))
+    assert not cli._held_out_open(argparse.Namespace(held_out=False))

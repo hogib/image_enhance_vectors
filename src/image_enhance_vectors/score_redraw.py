@@ -34,6 +34,7 @@ import cv2
 import numpy as np
 
 from . import correct, detect, gate_real, metrics, redraw, synth_video, warp_error
+from .intervals import Sums
 
 PULL = 26            # canvas value (of 255) from which a tracked point counts as pulling: strength 0.1
 EDGE_CANNY = (1.0, 40.0)
@@ -141,35 +142,36 @@ def run_clip(clip_dir: Path, methods: list[gate_real.Method], models: Path = det
 
 
 def summarize(rows: list[dict]) -> list[dict]:
-    by: dict[str, list[dict]] = {}
-    for r in rows:
-        by.setdefault(r["method"], []).append(r)
+    return summary_of(Sums.of(rows, skip_nan=True, skip=("method", "frame", "clip"))) if rows else []
 
-    def vals(rs, key):
-        return [float(r[key]) for r in rs if r[key] not in ("", None) and str(r[key]) != "nan"]
 
-    def mean(rs, key):
-        v = vals(rs, key)
-        return float(np.mean(v)) if v else float("nan")
-
-    base = by.get("eeye")
+def summary_of(s: Sums) -> list[dict]:
+    """`summarize` from the sums and counts (intervals.bootstrap summarizes its draws through this)."""
+    base = "eeye" if "eeye" in s.methods else None
     out = []
-    for spec, rs in by.items():
-        row = {"method": spec, "frames": len(rs)}
+    for spec in s.methods:
+        frames = s.n(spec)
+        row = {"method": spec, "frames": frames}
         for kind in ("line", "held"):
-            m, p, t, i = (sum(vals(rs, f"{kind}_{x}")) for x in ("matched", "pred", "truth", "inside"))
+            m, p, t, i = (s.total(spec, f"{kind}_{x}") for x in ("matched", "pred", "truth", "inside"))
             pr, rc = (m / p if p else float("nan")), (m / t if t else float("nan"))
             row.update({f"{kind}_precision": pr, f"{kind}_recall": rc,
                         f"{kind}_f": 2 * pr * rc / (pr + rc) if pr + rc > 0 else float("nan"),
-                        f"{kind}_false_px": (p - m) / len(rs), f"{kind}_inside_px": i / len(rs)})
+                        f"{kind}_false_px": (p - m) / frames if frames else float("nan"),
+                        f"{kind}_inside_px": i / frames if frames else float("nan")})
         for key in ("err", "edge_p", "edge_r", "width", "offset", "ref_width", "warp_err"):
-            row[key] = mean(rs, key)
+            row[key] = s.mean(spec, key)
         if base:
             for key in ("err", "width", "warp_err"):
-                b = mean(base, key)
+                b = s.mean(base, key)
                 row[f"{key}_vs_eeye"] = row[key] / b if b else float("nan")
         out.append(row)
     return out
+
+
+INTERVAL_COLUMNS = [("line_precision", "line P"), ("line_recall", "line R"), ("line_false_px", "false line px"),
+                    ("held_precision", "held P"), ("err_vs_eeye", "err ×"), ("edge_p", "edge P"), ("edge_r", "edge R"),
+                    ("width_vs_eeye", "width ×"), ("offset", "offset px"), ("warp_err_vs_eeye", "warp err ×")]
 
 
 def markdown(summary: list[dict]) -> str:

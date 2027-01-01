@@ -1584,3 +1584,21 @@ With both at 1 the tracker's state on 120 harbour 01 frames is the recorded one,
   pixel, and the last 5 points of the fading line come to rest on a blob of texture that measures as a weak step
   (weight 0.24) and stay. With a detector running, such a remnant is missed and fades; the dev scores above show
   no rise in false lines. Noted because it is the kind of thing the confirmation rule exists for.
+
+## 2027-01-02: freeze declared; error bars in the scorers
+
+- **Freeze** (`docs/FREEZE.md`, tag `freeze-2027-01-02`): the user's decisions of 2027-01-02: distance maps for
+  nearness; the headline scored with the detector's lines 6 frames late and an on-time row beside it; seabed
+  test seeds 5,000,000 to 5,999,999 confirmed. The file fixes the method, the comparison rows, the held-out
+  stretches, how each claim is read, and the order of the run. No held-out data was read to write it.
+- **Error bars** (`intervals.py`; `score-redraw` and `gate-real` now also write `intervals.csv` and
+  `summary_intervals.md`): 95 % bootstrap intervals over clips or stretches, 2000 draws, the same draw for every
+  method, and each method's paired difference from one named by `--versus`. The scorers' summaries now go
+  through per-method sums; on four finished dev runs they reproduce the old `summary.csv` to 1e-14.
+- **What the intervals look like on dev** (run `2027-01-01-seabed-redraw-cuts`, 20 clips, and
+  `2027-01-01-gate2-real-cuts`, 9 stretches; computed locally from the runs' rows): a number alone is wide (line
+  precision 0.658 [0.579, 0.732], width × 0.493 [0.478, 0.512], real width at lines × 0.850 [0.772, 0.906]),
+  because clips differ; matches 5 apart 0.955 [0.915, 1.039] and 20 apart 0.905 [0.861, 0.964] are as loose as
+  they behaved. Differences between methods are read from the paired intervals, not from these.
+- **Held-out data stays shut without the record:** `--held-out` on both scorers is refused unless
+  `docs/FREEZE.md` exists (tested).

@@ -57,6 +57,7 @@ import cv2
 import numpy as np
 
 from . import correct, detect, redraw, steady, warp_error
+from .intervals import Sums
 
 GAPS = (1, 5, 20)
 FINDERS = ("hysteresis", "single", "dynamic")
@@ -358,31 +359,34 @@ def run_piece(raw: list[np.ndarray], fps: float, methods: list[Method], models: 
 
 def summarize(rows: list[dict]) -> list[dict]:
     """Per method: means over all frames of all pieces, and the ratios to eeye that the gate is read by."""
-    by: dict[str, list[dict]] = {}
-    for r in rows:
-        by.setdefault(r["method"], []).append(r)
+    return summary_of(Sums.of(rows, skip_nan=False, skip=("method", "frame", "piece"))) if rows else []
 
-    def mean(rs, key):
-        v = [float(r[key]) for r in rs if r[key] not in ("", None)]
-        return float(np.mean(v)) if v else float("nan")
 
-    base = by.get("eeye")
+def summary_of(s: Sums) -> list[dict]:
+    """`summarize` from the sums and counts (intervals.bootstrap summarizes its draws through this)."""
+    base = "eeye" if "eeye" in s.methods else None
     out = []
-    for spec, rs in by.items():
-        row = {"method": spec, "frames": len(rs), "ms": mean(rs, "ms"), "sharp_mean": mean(rs, "sharp_mean"),
-               "sharp_p99": mean(rs, "sharp_p99"), "changed": mean(rs, "changed"), "warp_err": mean(rs, "warp_err")}
+    for spec in s.methods:
+        mean = lambda key: s.mean(spec, key)
+        row = {"method": spec, "frames": s.n(spec), "ms": mean("ms"), "sharp_mean": mean("sharp_mean"),
+               "sharp_p99": mean("sharp_p99"), "changed": mean("changed"), "warp_err": mean("warp_err")}
         for g in GAPS:
-            row[f"matches_{g}"], row[f"inliers_{g}"] = mean(rs, f"matches_{g}"), mean(rs, f"inliers_{g}")
+            row[f"matches_{g}"], row[f"inliers_{g}"] = mean(f"matches_{g}"), mean(f"inliers_{g}")
         for name in ("canny", "lines"):
             for key in (f"width_{name}", f"over_{name}", f"n_{name}"):
-                row[key] = mean(rs, key) if key in rs[0] else float("nan")
+                row[key] = mean(key) if s.has(key) else float("nan")
         if base:
             for key in ("sharp_mean", "sharp_p99", "warp_err", *[f"inliers_{g}" for g in GAPS], "width_canny",
                         "width_lines"):
-                b = mean(base, key)
+                b = s.mean(base, key) if s.has(key) else float("nan")
                 row[f"{key}_vs_eeye"] = row[key] / b if b else float("nan")
         out.append(row)
     return out
+
+
+INTERVAL_COLUMNS = [("width_canny_vs_eeye", "width at canny ×"), ("width_lines_vs_eeye", "width at lines ×"),
+                    ("sharp_mean_vs_eeye", "sharp mean ×"), ("warp_err_vs_eeye", "warp err ×"),
+                    *[(f"inliers_{g}_vs_eeye", f"inliers {g} ×") for g in GAPS], ("changed", "changed")]
 
 
 def markdown(summary: list[dict]) -> str:
