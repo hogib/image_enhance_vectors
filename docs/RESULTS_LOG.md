@@ -1602,3 +1602,89 @@ With both at 1 the tracker's state on 120 harbour 01 frames is the recorded one,
   they behaved. Differences between methods are read from the paired intervals, not from these.
 - **Held-out data stays shut without the record:** `--held-out` on both scorers is refused unless
   `docs/FREEZE.md` exists (tested).
+
+## 2027-01-02: held-out run, claim 4 (speed): holds on the Pi 4, with more of the frames over 50 ms than on dev
+
+`docs/FREEZE.md`, claim 4. Pi 4, clean tree at `freeze-2027-01-02`, `time-redraw --live --whole --luma`, 3 detector
+threads, harbour 02 from frame 1885, 300 frames (290 counted), frames due at 20 a second; three runs in turn
+(`runs/2027-01-02-heldout-pi4-a`, `-b`, `-c`; script `runs/2027-01-02-heldout-pi4.sh` on the Pi).
+
+| run | frames a second | frame path ms: mean | 95th | 99th | most | over 50 ms | a hand-over frame | result age, frames |
+|---|---|---|---|---|---|---|---|---|
+| a | 20.0 | 40.7 | 64.9 | 67.8 | 73.1 | 22 % | 62.0 | 6.1, at most 7 |
+| b | 20.0 | 39.9 | 61.1 | 66.7 | 67.8 | 23 % | 60.3 | 6.0, at most 6 |
+| c | 20.0 | 41.3 | 63.6 | 67.6 | 69.1 | 26 % | 61.8 | 6.0, at most 6 |
+
+- **As the freeze reads it, the claim holds:** 20.0 frames a second reached, mean frame path 40 to 41 ms.
+- **It is slower than on the dev stretch** (harbour 01 from 1000: 33.7 ms mean, 8 to 9 % over 50 ms): this stretch
+  carries 74 tracked lines and 1558 points on average against 42 and 1035, and the frame path's cost grows with
+  them. A quarter of the frames run past 50 ms, none past 74; the frames keep to their times because the mean
+  leaves room.
+- The detector's results are 6 frames old here too, as the frozen `:d6` assumes.
+- The correction is 3.8 to 4.1 ms of the frame. Capture and display are not measured.
+
+## 2027-01-02: held-out run, claims 1 and 2 (scores): the slow detector holds; the redraw is sharper and steadier than the alternatives, but its edge precision is not told apart from the Canny warp's
+
+`docs/FREEZE.md`, claims 1 and 2. udap2, clean tree at `freeze-2027-01-02` (`e58ae8b`, not dirty, recorded in both
+runs), script `runs/2027-01-02-heldout.sh`, log `runs/2027-01-02-heldout.nohup.log`. Seabed test set, 20 clips,
+seeds 5,000,000 to 5,000,019, `score-redraw --held-out` (`runs/2027-01-02-heldout-seabed`); AQUALOC, 14 held-out
+sequences, 42 stretches of 300 frames, `gate-real --held-out` (`runs/2027-01-02-heldout-real`). Headline
+`steady:pidinet-tiny-l:2:10:2:0.99:d6:luma`. In brackets 95 % bootstrap intervals; differences are paired, the
+other method minus the headline. The full tables are each run's `summary.md` and `summary_intervals.md`.
+
+Seabed (× is against eeye; reference width at true edges 1.40 px):
+
+| method | line P | line R | false line px | edge P | edge R | width × | offset px | warp err × |
+|---|---|---|---|---|---|---|---|---|
+| eeye | | | | 0.741 | 0.479 | 1.000 | 0.931 | 1.000 |
+| headline (every 10th, 6 late) | 0.641 | 0.748 | 603 | 0.728 | 0.482 | 0.526 | 0.661 | 1.007 |
+| on time (every 10th) | 0.649 | 0.804 | 626 | 0.728 | 0.484 | 0.498 | 0.636 | 1.007 |
+| unsharp | | | | 0.491 | 0.663 | 0.834 | 0.986 | 2.073 |
+| Canny warp | 0.386 | 0.933 | 2138 | 0.719 | 0.481 | 0.614 | 0.671 | 1.102 |
+| network's lines per frame, no tracker | 0.459 | 0.566 | 964 | 0.656 | 0.447 | 0.526 | 1.333 | 1.052 |
+| detector every frame, on time | 0.610 | 0.845 | 779 | 0.730 | 0.483 | 0.506 | 0.642 | 1.010 |
+| strength 0.25 | 0.641 | 0.748 | 603 | 0.747 | 0.484 | 0.778 | 0.707 | 0.996 |
+
+AQUALOC (× is against eeye):
+
+| method | width at lines × | width at canny × | warp err × | matches 1 apart × | 5 apart × | 20 apart × | changed |
+|---|---|---|---|---|---|---|---|
+| headline (every 10th, 6 late) | 0.827 | 0.855 | 1.061 | 0.974 | 0.912 | 0.856 | 0.74 |
+| on time (every 10th) | 0.801 | 0.843 | 1.068 | 0.978 | 0.915 | 0.865 | 0.81 |
+| unsharp | 0.799 | 0.807 | 1.958 | 1.010 | 1.006 | 1.002 | 2.58 |
+| Canny warp | 0.779 | 0.764 | 2.302 | 0.782 | 0.781 | 0.789 | 3.70 |
+| network's lines per frame, no tracker | 0.797 | 0.855 | 1.521 | 0.863 | 0.816 | 0.800 | 1.03 |
+| detector every frame, on time | 0.806 | 0.848 | 1.094 | 0.966 | 0.925 | 0.890 | 0.76 |
+| strength 0.25 | 0.928 | 0.937 | 0.997 | 0.999 | 0.989 | 0.979 | 0.25 |
+
+- **Claim 1, a slow detector is enough: holds.** Against the detector every frame on time, the headline is not
+  worse on either measure the freeze names, it is a little better: line precision, every-frame minus headline,
+  -0.031 [-0.047, -0.012] (seabed); flow-warping error +0.003 [+0.002, +0.005] (seabed) and +0.033
+  [+0.022, +0.045] (AQUALOC). The cost is as expected and a little larger than on dev: line recall 0.748 against
+  0.845 (difference 0.097 [0.076, 0.124]); 0.056 [0.038, 0.080] of it is the 6 frames of delay (on time 0.804).
+  Width is 0.02 to 0.03 of eeye's wider than with the detector every frame or on time.
+- **Claim 2, seabed: four of the five parts hold, one does not.**
+  - Width at true edges below eeye's: holds, 0.526 [0.509, 0.547] of it.
+  - Edge precision better than unsharp masking's: holds, 0.728 against 0.491, difference -0.237
+    [-0.290, -0.185].
+  - Edge precision better than the Canny warp's: **does not hold.** 0.728 against 0.719, difference -0.009
+    [-0.023, +0.005]; the interval holds no difference.
+  - Flow-warping error better than unsharp masking's (2.073, +1.066 [+1.032, +1.092]) and than the Canny warp's
+    (1.102, +0.095 [+0.064, +0.134]): holds.
+- **Claim 2, AQUALOC: both parts hold.** Width at reference lines 0.827 [0.794, 0.860] of eeye's; flow-warping
+  error 1.061 against unsharp masking's 1.958 (+0.897 [+0.858, +0.930]).
+- **Reported as they come:** line precision 0.641 [0.533, 0.735], 603 [422, 837] false line pixels a frame: 36 %
+  of the pulling line pixels are off a true outline, as on dev (about a third).
+- **Against the correction alone the redraw costs a little, and the freeze did not ask this.** Edge precision is
+  below eeye's by 0.013 [0.006, 0.021] (seabed); flow-warping error is above it by 0.007 [0.003, 0.013] (seabed)
+  and 0.061 [0.039, 0.088] (AQUALOC). Feature matches on AQUALOC fall to 0.974, 0.912 and 0.856 of eeye's at 1,
+  5 and 20 frames apart; by the freeze these columns are not used to say two methods differ, but the falls are
+  several times the 0.02 they moved by on nothing. Unsharp masking keeps its matches (1.00) and is as narrow at
+  the reference lines (0.799, difference -0.028 [-0.068, +0.009]), at twice the flow-warping error and with
+  overshoot 0.21 at lines against -0.02.
+- **What the tracker buys** (headline against the network's lines drawn per frame): line precision +0.183
+  [0.146, 0.219], offset 0.66 px against 1.33, flow-warping error 1.061 against 1.521 on AQUALOC, at the same
+  width on the seabed set.
+- **Strength 0.25** is the only redraw at or below eeye's flow-warping error (0.996 seabed, 0.997 AQUALOC) and
+  keeps the matches (0.979 at 20 apart), with about half of the narrowing (width 0.778 seabed, 0.928 AQUALOC).
+- Nothing was changed after the freeze; no run was repeated.
