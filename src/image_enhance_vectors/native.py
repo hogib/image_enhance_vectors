@@ -63,6 +63,11 @@ def lib():
                                         ctypes.c_int, d, d, d, d, _f64, _f64, _f64]
         _lib.redraw_mean_along.restype = None
         _lib.redraw_mean_along.argtypes = [_f64, _i32, ctypes.c_int, ctypes.c_int, _f64]
+        _lib.redraw_free_stretches.restype = ctypes.c_int
+        _lib.redraw_free_stretches.argtypes = [_f64, _i32, ctypes.c_int, _f32, ctypes.c_int, ctypes.c_int, d, d, _f64,
+                                               ctypes.c_int, _i32, ctypes.c_int, ctypes.POINTER(ctypes.c_int)]
+        _lib.redraw_join.restype = ctypes.c_int
+        _lib.redraw_join.argtypes = [_f64, _f64, ctypes.c_int, _f64, _i32, ctypes.c_int, d, d, ctypes.c_int, _i32, _i32]
     return _lib
 
 
@@ -72,6 +77,41 @@ def mean_along(values: np.ndarray, lens: np.ndarray, size: int) -> np.ndarray:
     lib().redraw_mean_along(np.ascontiguousarray(values, np.float64), np.ascontiguousarray(lens, np.int32), len(lens),
                             size, out)
     return out
+
+
+def free_stretches(xy: np.ndarray, lens: np.ndarray, near_map: np.ndarray, near: float,
+                   spacing: float) -> tuple[np.ndarray, np.ndarray]:
+    """redraw_free_stretches: of the lines `xy` laid end to end (`lens` points each), the stretches farther than
+    `near` from a tracked line (`near_map`: the distance to the nearest), resampled `spacing` apart: their points
+    end to end, and each one's point count."""
+    h, w = near_map.shape
+    xy, lens = np.ascontiguousarray(xy, np.float64), np.ascontiguousarray(lens, np.int32)
+    near_map = np.ascontiguousarray(near_map, np.float32)
+    points, lines, used = 2 * len(xy) + 64, len(xy) + 16, ctypes.c_int(0)
+    while True:
+        out, out_lens = np.empty((points, 2)), np.empty(lines, np.int32)
+        n = lib().redraw_free_stretches(xy, lens, len(lens), near_map, h, w, near, spacing, out, points, out_lens,
+                                        lines, ctypes.byref(used))
+        if n < 0:
+            raise MemoryError("redraw_free_stretches")
+        if n <= lines and used.value <= points:
+            return out[:used.value], out_lens[:n]
+        points, lines = used.value, n
+
+
+def join(head: np.ndarray, tail: np.ndarray, sxy: np.ndarray, slens: np.ndarray, reach: float, cosmin: float,
+         min_points: int) -> tuple[np.ndarray, np.ndarray]:
+    """redraw_join: for each new stretch (`sxy` end to end, `slens` points each) the line it joins or becomes, or
+    -1, and how (1 turned round, 2 after the line's last point, 4 a new line). `head`, `tail`: every tracked line's
+    first and last three points, (lines, 3, 2)."""
+    n, m = len(head), len(slens)
+    ends = [np.zeros((n + m, 3, 2)), np.zeros((n + m, 3, 2))]
+    ends[0][:n], ends[1][:n] = head, tail
+    which, flags = np.empty(m, np.int32), np.empty(m, np.int32)
+    if lib().redraw_join(ends[0], ends[1], n, np.ascontiguousarray(sxy, np.float64),
+                         np.ascontiguousarray(slens, np.int32), m, reach, cosmin, min_points, which, flags) < 0:
+        raise MemoryError("redraw_join")
+    return which, flags
 
 
 def measure(gray: np.ndarray, xy: np.ndarray, lens: np.ndarray, reach: float, band: float, along: int, h_min: float,

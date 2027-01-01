@@ -340,3 +340,64 @@ def test_the_native_mean_along_lines_is_scipys_to_the_last_bit():
     values = rng.uniform(0, 1, lens.sum())
     for size in (15, 6, 1):
         assert np.array_equal(steady.mean_along(values, lens, size, "native"), steady.mean_along(values, lens, size, "python"))
+
+
+@pytest.mark.parametrize("impl", ["0", pytest.param("1", marks=pytest.mark.skipif(not steady.native.built(),
+                                                                                    reason="make -C native"))])
+@pytest.mark.parametrize("misses", [1, 2])
+def test_late_lines_handed_to_all_lines_at_once_give_the_line_by_line_numbers(impl, misses, monkeypatch):
+    monkeypatch.setenv("IEV_NATIVE", impl)
+    sp = steady.SteadyParams(misses=misses)
+    a, b = steady.Steady(sp, remember=6, together=True), steady.Steady(sp, remember=6, together=False)
+    rng = np.random.default_rng(11)
+    joined = born = 0
+    for t in range(48):                  # lines of the frame 3 back, in pieces: pieces join, lines come and go
+        g = _passing(t)
+        lines, age = None, 0
+        if t % 4 == 3:
+            x, age = 175.0 - 3 * (t - 3), 3
+            whole, cut = _vline(x), int(rng.integers(20, 50))
+            lines = [whole[:cut] if t % 8 == 3 else whole[5:], whole[cut + 3:] if t % 8 == 3 else whole[:4],
+                     _vline(x - 40.0)[::-1], rng.uniform([5, 5], [150, 110], (30, 2)),
+                     np.cumsum(rng.normal(0.8, 0.5, (int(rng.integers(2, 40)), 2)), axis=0) + rng.uniform(5, 90, 2)]
+        for st in (a, b):
+            st.step(g, lines, age)
+        assert [tr.ident for tr in a.tracks] == [tr.ident for tr in b.tracks] and a.stats == b.stats
+        for x, y in zip(a.tracks, b.tracks):
+            assert np.array_equal(x.xy, y.xy) and np.array_equal(x.weight, y.weight) and np.array_equal(x.gain, y.gain)
+            assert x.age == y.age and np.array_equal(x.missed, y.missed if y.missed is not None else 0 * x.missed)
+        joined, born = joined + a.stats["joined"], born + a.stats["born"]
+    assert joined >= 3 and born >= 3
+
+
+@pytest.mark.skipif(not steady.native.built(), reason="make -C native")
+def test_the_native_free_stretches_are_the_python_ones_to_the_last_bit():
+    rng = np.random.default_rng(12)
+    sp = steady.SteadyParams()
+    tracked = [np.cumsum(rng.normal(1.2, 0.8, (60, 2)), axis=0) + rng.uniform(0, 60, 2) for _ in range(6)]
+    near = steady._near_map(tracked, 160, 120)
+    detected = [np.cumsum(rng.normal(0.9, 0.9, (int(n), 2)), axis=0) + rng.uniform(-5, 80, 2)
+                for n in rng.integers(2, 80, 40)]
+    detected += [np.array([[10.0, 10.0], [10.0, 10.0], [10.4, 10.0]]), np.array([[50.0, 3.0], [50.0, 3.0]]),
+                 np.array([[5.0, 100.0], [5.0, 100.0], [30.0, 100.0], [30.0, 100.0], [30.0, 118.0]])]
+    py, c = steady.free_stretches(detected, near, sp, "python"), steady.free_stretches(detected, near, sp, "native")
+    assert len(py) == len(c) >= 10
+    assert all(np.array_equal(x, y) for x, y in zip(py, c))
+    assert steady.free_stretches([], near, sp, "native") == []
+
+
+@pytest.mark.skipif(not steady.native.built(), reason="make -C native")
+def test_the_native_measure_of_short_lines_agrees_with_the_python_one_to_rounding():
+    rng = np.random.default_rng(13)
+    sp = steady.SteadyParams()
+    gray = cv2.GaussianBlur(np.where(np.arange(160)[None, :] + 0 * np.arange(120)[:, None] > 80, 150.0, 60.0)
+                            .astype(np.float32), (0, 0), 1.5)
+    lines = [np.stack([80.0 + rng.normal(0, 0.7, n), y0 + 2.0 * np.arange(n)], axis=1)
+             for n, y0 in zip([2, 3, 4, 2, 3, 4, 5, 9], rng.uniform(5, 90, 8))]
+    py, c = steady.measure_all(gray, lines, sp, "python"), steady.measure_all(gray, lines, sp, "native", short="native")
+    for a, b in zip(py, c):
+        assert np.abs(a[1] - b[1]).max() < 1e-4 and np.abs(a[2] - b[2]).max() < 1e-9
+    # the offset is where the steepest slope is: two slopes equal to rounding can change places (a clean step here)
+    off = np.abs(np.concatenate([a[0] - b[0] for a, b in zip(py, c)]))
+    assert (off < 1e-3).mean() > 0.8 and off.max() < 0.51
+    assert max(a[1].max() for a in py) > 0.5

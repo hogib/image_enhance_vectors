@@ -153,8 +153,9 @@ void redraw_mean_along(const double *in, const int *lens, int nlines, int size, 
 /* steady.measure for many lines at once: for each point, the offset along the normal to the steepest slope of the
  * brightness profile across the line, the weight of the step there, and the unit normal.
  *
- * gray: h x w floats. xy: the lines' points end to end, (x, y) pairs; lens[l] points in line l, each at least
- * `along` and at least 3. Profiles are read from -reach to +reach in steps of half a pixel (at most 64 samples).
+ * gray: h x w floats. xy: the lines' points end to end, (x, y) pairs; lens[l] points in line l. A line shorter
+ * than `along` has its profiles averaged over its own length; one of fewer than 3 points takes its direction from
+ * its two ends and is not smoothed along (as steady.measure does). Profiles are read from -reach to +reach in steps of half a pixel (at most 64 samples).
  * offset, weight: one double per point; normals: two per point. Returns 0, or -1 if memory or the sample count
  * fails. The steps and their order are those of steady.measure / steady._step_under. */
 int redraw_measure(const float *gray, int h, int w, const double *xy, const int *lens, int nlines, double reach,
@@ -178,7 +179,6 @@ int redraw_measure(const float *gray, int h, int w, const double *xy, const int 
     double t[64];
     for (int q = 0; q < nt; q++)
         t[q] = -reach + 0.5 * q;
-    const int half = along / 2;
     int start = 0;
     for (int l = 0; l < nlines; start += lens[l], l++) {
         const int m = lens[l];
@@ -186,11 +186,17 @@ int redraw_measure(const float *gray, int h, int w, const double *xy, const int 
         double *n = normals + 2 * (size_t)start, *off = offset + start, *wt = weight + start;
         double *g = tmp, *rawoff = tmp + 2 * (size_t)m, *rawwt = tmp + 3 * (size_t)m;
         /* normals: the tangent of the line smoothed by a Gaussian of 1.5 points, turned a quarter */
-        gauss_line(p, g, m, 2, 1.5);
-        gauss_line(p + 1, g + 1, m, 2, 1.5);
+        if (m >= 3) {
+            gauss_line(p, g, m, 2, 1.5);
+            gauss_line(p + 1, g + 1, m, 2, 1.5);
+        }
         for (int i = 0; i < m; i++) {
             const int a = i > 0 ? i - 1 : 0, b = i < m - 1 ? i + 1 : m - 1;
-            double tx = (g[2 * b] - g[2 * a]) / (b - a), ty = (g[2 * b + 1] - g[2 * a + 1]) / (b - a);
+            double tx, ty;
+            if (m >= 3)
+                tx = (g[2 * b] - g[2 * a]) / (b - a), ty = (g[2 * b + 1] - g[2 * a + 1]) / (b - a);
+            else
+                tx = p[2 * (m - 1)] - p[0], ty = p[2 * (m - 1) + 1] - p[1];
             const double len = fmax(hypot(tx, ty), 1e-9);
             tx /= len, ty /= len;
             n[2 * i] = -ty, n[2 * i + 1] = tx;
@@ -200,12 +206,13 @@ int redraw_measure(const float *gray, int h, int w, const double *xy, const int 
             for (int q = 0; q < nt; q++)
                 raw[(size_t)i * nt + q] = bilinear(gray, h, w, (float)(p[2 * i] + n[2 * i] * t[q] - 0.5),
                                                      (float)(p[2 * i + 1] + n[2 * i + 1] * t[q] - 0.5));
+        const int f = m < 3 ? 1 : (along < m ? along : m), left = f / 2;
         for (int i = 0; i < m; i++)
             for (int q = 0; q < nt; q++) {
                 double acc = 0;
-                for (int d = -half; d <= half; d++)
+                for (int d = -left; d < f - left; d++)
                     acc += raw[(size_t)clampi(i + d, 0, m - 1) * nt + q];
-                prof[(size_t)i * nt + q] = (float)(acc / along);
+                prof[(size_t)i * nt + q] = (float)(acc / f);
             }
         /* the step under each point */
         for (int i = 0; i < m; i++) {
@@ -248,6 +255,11 @@ int redraw_measure(const float *gray, int h, int w, const double *xy, const int 
             rawwt[i] = wgt;
         }
         /* smoothed along the line; the offset counts only where the smoothed weight is above 0 */
+        if (m < 3) {
+            for (int i = 0; i < m; i++)
+                wt[i] = rawwt[i], off[i] = rawoff[i];
+            continue;
+        }
         gauss_line(rawwt, wt, m, 1, 2.0);
         for (int i = 0; i < m; i++) {
             wt[i] = (double)(float)wt[i];
@@ -258,4 +270,195 @@ int redraw_measure(const float *gray, int h, int w, const double *xy, const int 
     }
     free(prof), free(tmp);
     return 0;
+}
+
+/* steady.resample: points `spacing` apart along the polyline p (m points, (x, y) pairs). Returns how many points
+ * that is; they are written to out only if there are at most `cap`. s: room for m doubles. The arithmetic is
+ * numpy's (hypot, cumsum, linspace, interp) in numpy's order, so the numbers are the same to the last bit. */
+static int resample_line(const double *p, int m, double spacing, double *s, double *out, int cap)
+{
+    if (m < 1)
+        return 0;
+    s[0] = 0;
+    for (int i = 1; i < m; i++)
+        s[i] = s[i - 1] + hypot(p[2 * i] - p[2 * i - 2], p[2 * i + 1] - p[2 * i - 1]);
+    const double total = s[m - 1];
+    if (total < spacing) {
+        if (cap >= 1)
+            out[0] = p[0], out[1] = p[1];
+        return 1;
+    }
+    int n = (int)rint(total / spacing) + 1;
+    if (n < 2)
+        n = 2;
+    if (n > cap)
+        return n;
+    const double step = total / (n - 1);
+    int j = 0;
+    for (int i = 0; i < n; i++) {
+        const double x = i == n - 1 ? total : (double)i * step;
+        while (j + 1 < m && s[j + 1] <= x)
+            j++;
+        for (int c = 0; c < 2; c++) {
+            if (j == m - 1 || s[j] == x)
+                out[2 * i + c] = p[2 * j + c];
+            else {
+                const double slope = (p[2 * j + 2 + c] - p[2 * j + c]) / (s[j + 1] - s[j]);
+                out[2 * i + c] = slope * (x - s[j]) + p[2 * j + c];
+            }
+        }
+    }
+    return n;
+}
+
+/* The stretches of detected lines that no tracked line covers (steady, a detector frame): each line (lens[l]
+ * points of xy, end to end) is resampled to points a pixel apart; the runs of those farther than `near` from a
+ * tracked line (near_map: h x w, the distance to the nearest) are resampled `spacing` apart, and those of two
+ * points or more are written end to end to out, their point counts to out_lens.
+ * Returns the number of stretches and sets *n_points to their points; if either is more than the room given
+ * (cap_lines, cap_points) the output is incomplete and the caller asks again with more. -1: no memory. */
+int redraw_free_stretches(const double *xy, const int *lens, int nlines, const float *near_map, int h, int w,
+                          double near, double spacing, double *out, int cap_points, int *out_lens, int cap_lines,
+                          int *n_points)
+{
+    int room = 0, nl = 0, np = 0, fail = 0;
+    double *pts = NULL, *s = NULL;
+    for (int l = 0; l < nlines && !fail; xy += 2 * (size_t)lens[l], l++) {
+        const int m = lens[l];
+        if (m < 1)
+            continue;
+        if (m > room) {
+            double *s2 = realloc(s, (size_t)m * sizeof(double));
+            if (!s2) { fail = 1; break; }
+            s = s2;
+        }
+        int n1 = resample_line(xy, m, 1.0, s, NULL, 0);
+        const int need = n1 > m ? n1 : m;
+        if (need > room) {
+            double *s2 = realloc(s, (size_t)need * sizeof(double)), *p2 = realloc(pts, (size_t)need * 2 * sizeof(double));
+            if (s2) s = s2;
+            if (p2) pts = p2;
+            if (!s2 || !p2) { fail = 1; break; }
+            room = need;
+        }
+        n1 = resample_line(xy, m, 1.0, s, pts, room);
+        for (int a = 0; a < n1;) {
+            int j = clampi((int)floor(pts[2 * a]), 0, w - 1), i = clampi((int)floor(pts[2 * a + 1]), 0, h - 1);
+            if (!(near_map[(size_t)i * w + j] > (float)near)) {
+                a++;
+                continue;
+            }
+            int b = a + 1;
+            for (; b < n1; b++) {
+                j = clampi((int)floor(pts[2 * b]), 0, w - 1), i = clampi((int)floor(pts[2 * b + 1]), 0, h - 1);
+                if (!(near_map[(size_t)i * w + j] > (float)near))
+                    break;
+            }
+            const int left = nl < cap_lines ? cap_points - np : 0;
+            const int n = resample_line(pts + 2 * a, b - a, spacing, s, out + 2 * (size_t)(left > 0 ? np : 0),
+                                        left > 0 ? left : 0);
+            if (n >= 2) {
+                if (nl < cap_lines)
+                    out_lens[nl] = n;
+                nl++, np += n;
+            }
+            a = b;
+        }
+    }
+    free(pts), free(s);
+    *n_points = np;
+    return fail ? -1 : nl;
+}
+
+static void note_end(const double *head, const double *tail, double *tip, double *dir)
+{
+    /* a line's two ends (first point, last point) and the unit directions pointing out of them */
+    const double *t[2] = {head, tail + 4}, *inner[2] = {head + 4, tail};
+    for (int e = 0; e < 2; e++) {
+        const double ox = t[e][0] - inner[e][0], oy = t[e][1] - inner[e][1], len = hypot(ox, oy) + 1e-9;
+        tip[2 * e] = t[e][0], tip[2 * e + 1] = t[e][1];
+        dir[2 * e] = ox / len, dir[2 * e + 1] = oy / len;
+    }
+}
+
+/* steady.Steady._attach for the new stretches of a detector frame, in order: each joins the end of a tracked line
+ * it continues (of the ends within `reach` whose direction it keeps to within cos >= cosmin, the nearest; on a tie
+ * the first in the order line, first point before last, the stretch as given before turned round), or becomes a
+ * new line if it has min_points points, or is dropped. Lines joined or born earlier in the list are there for the
+ * later stretches.
+ *
+ * head, tail: each line's first three and last three points in order (3 x 2 doubles a line), with room for
+ * ntracks + nstretch lines; every line has three points or more and min_points is at least 3. sxy, slens: the
+ * stretches end to end (two points or more each). which[i]: the line stretch i joined or became (new lines are
+ * numbered on from ntracks), -1: dropped. flags[i]: 1 turned round, 2 joined at the line's last point (else before
+ * its first), 4 a new line. Returns the number of lines, -1: no memory. The arithmetic and its order are numpy's
+ * in _attach, so the choices are the same. */
+int redraw_join(double *head, double *tail, int ntracks, const double *sxy, const int *slens, int nstretch,
+                double reach, double cosmin, int min_points, int *which, int *flags)
+{
+    int n = ntracks;
+    double *tip = malloc((size_t)(ntracks + nstretch + 1) * 8 * sizeof(double));
+    if (!tip)
+        return -1;
+    double *dir = tip + (size_t)(ntracks + nstretch + 1) * 4;
+    for (int k = 0; k < n; k++)
+        note_end(head + 6 * (size_t)k, tail + 6 * (size_t)k, tip + 4 * (size_t)k, dir + 4 * (size_t)k);
+    for (int i = 0; i < nstretch; sxy += 2 * (size_t)slens[i], i++) {
+        const int len = slens[i], step = len - 1 < 2 ? len - 1 : 2;
+        const double *q = sxy;
+        double start[2][2] = {{q[0], q[1]}, {q[2 * len - 2], q[2 * len - 1]}};
+        double along[2][2] = {{q[2 * step] - q[0], q[2 * step + 1] - q[1]},
+                              {q[2 * (len - 1 - step)] - q[2 * len - 2], q[2 * (len - 1 - step) + 1] - q[2 * len - 1]}};
+        for (int f = 0; f < 2; f++) {
+            const double d = hypot(along[f][0], along[f][1]) + 1e-9;
+            along[f][0] /= d, along[f][1] /= d;
+        }
+        double best = INFINITY;
+        int bk = -1, be = 0, bf = 0;
+        for (int k = 0; k < n; k++)
+            for (int e = 0; e < 2; e++)
+                for (int f = 0; f < 2; f++) {
+                    const double *t = tip + 4 * (size_t)k + 2 * e, *o = dir + 4 * (size_t)k + 2 * e;
+                    const double gap = hypot(start[f][0] - t[0], start[f][1] - t[1]);
+                    const double cs = o[0] * along[f][0] + o[1] * along[f][1];
+                    if (gap <= reach && cs >= cosmin && gap < best)
+                        best = gap, bk = k, be = e, bf = f;
+                }
+        if (bk < 0) {
+            if (len < min_points) {
+                which[i] = -1, flags[i] = 0;
+                continue;
+            }
+            for (int c = 0; c < 6; c++)
+                head[6 * (size_t)n + c] = q[c], tail[6 * (size_t)n + c] = q[2 * (len - 3) + c];
+            note_end(head + 6 * (size_t)n, tail + 6 * (size_t)n, tip + 4 * (size_t)n, dir + 4 * (size_t)n);
+            which[i] = n++, flags[i] = 4;
+            continue;
+        }
+        /* the stretch in the order it takes in the line: added after the last point as given (turned round if bf),
+         * before the first point the other way about */
+        const int rev = be ? bf : !bf, take = len < 3 ? len : 3;
+        double six[12], *old = (be ? tail : head) + 6 * (size_t)bk;
+#define ADDED(j, c) q[2 * (rev ? len - 1 - (j) : (j)) + (c)]
+        if (be) {                                    /* old last three, then the stretch's last `take`: keep the last three */
+            for (int c = 0; c < 6; c++)
+                six[c] = old[c];
+            for (int j = 0; j < take; j++)
+                six[6 + 2 * j] = ADDED(len - take + j, 0), six[6 + 2 * j + 1] = ADDED(len - take + j, 1);
+            for (int c = 0; c < 6; c++)
+                old[c] = six[2 * take + c];
+        } else {                                     /* the stretch's first `take`, then the old first three: keep the first three */
+            for (int j = 0; j < take; j++)
+                six[2 * j] = ADDED(j, 0), six[2 * j + 1] = ADDED(j, 1);
+            for (int c = 0; c < 6; c++)
+                six[2 * take + c] = old[c];
+            for (int c = 0; c < 6; c++)
+                old[c] = six[c];
+        }
+#undef ADDED
+        note_end(head + 6 * (size_t)bk, tail + 6 * (size_t)bk, tip + 4 * (size_t)bk, dir + 4 * (size_t)bk);
+        which[i] = bk, flags[i] = (bf ? 1 : 0) | (be ? 2 : 0);
+    }
+    free(tip);
+    return n;
 }

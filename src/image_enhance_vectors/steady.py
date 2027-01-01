@@ -149,16 +149,19 @@ def _step_under(prof: np.ndarray, t: np.ndarray, sp: SteadyParams) -> tuple[np.n
 _PAD = 8    # points: no filter along a line reaches farther (the Gaussian of sigma 2 reaches 8)
 
 
-def measure_all(gray: np.ndarray, lines: list[np.ndarray], sp: SteadyParams, impl: str | None = None) -> list[tuple]:
+def measure_all(gray: np.ndarray, lines: list[np.ndarray], sp: SteadyParams, impl: str | None = None,
+                short: str = "python") -> list[tuple]:
     """`measure` for many lines in one pass: (offset, weight, normals) for each line, in order, the same numbers
     as line by line. The lines are laid end to end, each with its end values repeated `_PAD` times to either side
     (what the filters' "nearest" does at a line's ends), so one call of each filter serves them all and no line
-    sees another. Lines too short for that layout are measured one by one.
+    sees another. Lines too short for that layout are measured one by one ("python") or by the C function in the
+    same call (`short="native"`, used where the detector's lines are handed over: the same steps, to rounding).
 
     `impl`: "python" (the arithmetic here, the reference), "native" (native/redraw.c, the same steps in C; the
     numbers agree to rounding), or None: native.choice()."""
     out: list = [None] * len(lines)
-    long = [i for i, xy in enumerate(lines) if len(xy) >= max(sp.along, 3)]
+    every = short == "native" and (impl or native.choice()) == "native"
+    long = [i for i, xy in enumerate(lines) if every or len(xy) >= max(sp.along, 3)]
     for i in set(range(len(lines))) - set(long):
         out[i] = (*measure(gray, lines[i], sp), normals(lines[i]))
     if not long:
@@ -230,6 +233,30 @@ def _near_map(lines: list[np.ndarray], w: int, h: int) -> np.ndarray:
     if pts:
         cv2.polylines(canvas, pts, False, 0, 1, cv2.LINE_8, shift=4)
     return cv2.distanceTransform(canvas, cv2.DIST_L2, 3)
+
+
+def free_stretches(detected: list[np.ndarray], near_tracked: np.ndarray, sp: SteadyParams,
+                   impl: str | None = None) -> list[np.ndarray]:
+    """The stretches of the detected lines that no tracked line covers (`near_tracked`: the distance to the
+    nearest tracked line), as chains of points `spacing` apart, two points or more each. "python": the loop here;
+    "native": the same arithmetic in C (native/redraw.c), the same numbers to the last bit."""
+    if (impl or native.choice()) == "native":
+        if not detected:
+            return []
+        xy, lens = native.free_stretches(np.concatenate(detected), np.array([len(line) for line in detected]),
+                                         near_tracked, sp.near, sp.spacing)
+        a = np.concatenate([[0], np.cumsum(lens)]).tolist()
+        return [xy[i:j] for i, j in zip(a[:-1], a[1:])]
+    stretches = []
+    for line in detected:
+        pts = resample(line, 1.0)
+        free = _at(near_tracked, pts) > sp.near
+        edges = np.flatnonzero(np.diff(np.concatenate([[0], free.astype(np.int8), [0]])))
+        for a, b in zip(edges[::2], edges[1::2]):
+            xy = resample(pts[a:b], sp.spacing)
+            if len(xy) >= 2:
+                stretches.append(xy)
+    return stretches
 
 
 def _at(m: np.ndarray, xy: np.ndarray) -> np.ndarray:
@@ -390,8 +417,7 @@ class Steady:
             state = self._update_together(gray, w, h)
             if detected is None:
                 return self._fade_together(state, frame_gray)
-            self.tracks = self._apart(state)
-            return self._support_and_fade(frame_gray, gray, detected, age)
+            return self._hand_over(state, frame_gray, gray, detected, age)
         kept = []
         for tr in self.tracks:
             inside = (tr.xy[:, 0] > 1) & (tr.xy[:, 0] < w - 1) & (tr.xy[:, 1] > 1) & (tr.xy[:, 1] < h - 1)
@@ -476,11 +502,19 @@ class Steady:
         """The second half of a step without detector lines, on all lines at once: support from the measured step,
         the fade, faded ends cut."""
         sp, lens = self.sp, state["lens"]
-        before = len(lens)
-        if before:
+        sup = None
+        if len(lens):
             sup = mean_along(state["weight"].astype(np.float64), lens, sp.support_points) >= sp.weight_support
             if sp.confirmed:
                 sup &= state["missed"] < sp.misses
+        return self._finish(state, sup, frame_gray, 0, 0)
+
+    def _finish(self, state: dict, sup: np.ndarray | None, frame_gray: np.ndarray, born: int,
+                joined: int) -> list[Track]:
+        """The fade on all lines at once (`sup`: which points are supported), faded ends cut, short lines dropped."""
+        sp, lens = self.sp, state["lens"]
+        before = len(lens)
+        if before:
             gain = np.clip(np.round(state["gain"] * sp.ramp) + np.where(sup, 1, -1), 0, sp.ramp) / sp.ramp
             start = np.concatenate([[0], np.cumsum(lens)[:-1]])
             first, last = _true_span(gain > 0, start)
@@ -494,11 +528,130 @@ class Steady:
                      "lens": (last - first + 1)[keep_line], "xy": state["xy"][keep], "weight": state["weight"][keep],
                      "gain": gain[keep], "missed": state["missed"][keep]}
         kept = self._apart(state)
-        self.stats.update(lines=len(kept), born=0, joined=0, dropped=before - len(kept),
+        self.stats.update(lines=len(kept), born=born, joined=joined, dropped=before - len(kept),
                           points=int(state["lens"].sum()))
         self.tracks = kept
         self.prev = frame_gray
         return self.tracks
+
+    def _hand_over(self, state: dict, frame_gray: np.ndarray, gray: np.ndarray, detected: list[np.ndarray],
+                   age: int) -> list[Track]:
+        """The second half of a step with detector lines, on the lines laid end to end: support from the detected
+        lines, their free stretches joined or born, misses counted, the fade. The same numbers as
+        `_support_and_fade`."""
+        sp = self.sp
+        h, w = frame_gray.shape
+        lens, xy = state["lens"], state["xy"]
+        seen = None
+        if age > 0:
+            since = self._since(age)
+            detected = [(line - 0.5) @ since[:2, :2].T + since[:2, 2] + 0.5 for line in detected]
+            back = np.linalg.inv(since)
+        near_detected = _near_map(detected, w, h)
+        sup = mean_along((_at(near_detected, xy) <= sp.near).astype(np.float64), lens, sp.support_points) >= sp.support
+        a = np.concatenate([[0], np.cumsum(lens)]).tolist()
+        pts = np.round((xy - 0.5) * 16).astype(np.int32)
+        canvas = np.full((h, w), 255, np.uint8)
+        if len(lens):
+            cv2.polylines(canvas, [pts[i:j].reshape(-1, 1, 2) for i, j in zip(a[:-1], a[1:]) if j - i >= 2], False, 0, 1,
+                          cv2.LINE_8, shift=4)
+        near_tracked = cv2.distanceTransform(canvas, cv2.DIST_L2, 3)          # _near_map of the tracked lines
+        stretches = free_stretches(detected, near_tracked, sp)
+        weights = [weight for _, weight, _ in measure_all(gray, stretches, sp, short="native")]
+        if native.choice() == "native" and sp.min_points >= 3 and len(lens) and lens.min() >= 3:
+            state, sup, born, joined = self._join_native(state, sup, stretches, weights, a)
+        else:
+            state, sup, born, joined = self._join_line_by_line(state, sup, stretches, weights)
+        lens, xy, before = state["lens"], state["xy"], state["missed"]
+        if age > 0:                              # was the point inside the picture the detector saw?
+            then = (xy - 0.5) @ back[:2, :2].T + back[:2, 2] + 0.5
+            seen = (then[:, 0] >= 0) & (then[:, 0] <= w) & (then[:, 1] >= 0) & (then[:, 1] <= h)
+        missed = np.where(sup, 0, before + 1 if seen is None else np.where(seen, before + 1, before)).astype(np.int32)
+        if len(lens) and (sp.misses > 1 or (seen is not None and not seen.all())):
+            measured = mean_along(state["weight"].astype(np.float64), lens, sp.support_points) >= sp.weight_support
+            if sp.misses > 1:
+                sup = sup | ((missed < sp.misses) & measured)
+            if seen is not None:                 # not looked at: supported as between detector frames
+                sup = np.where(seen, sup, measured & ((missed < sp.misses) | (not sp.confirmed)))
+        state["missed"] = missed
+        return self._finish(state, sup, frame_gray, born, joined)
+
+    def _join_line_by_line(self, state: dict, sup: np.ndarray, stretches: list, weights: list):
+        """The new stretches joined to the lines or born, by `_attach` on the Track objects (the reference)."""
+        self.tracks = self._apart(state)
+        a = 0
+        for tr in self.tracks:
+            tr.sup = sup[a:a + len(tr.xy)]
+            a += len(tr.xy)
+        born = joined = 0
+        ends = self._line_ends()
+        for xy, weight in zip(stretches, weights):
+            if self._attach(xy, weight, ends):
+                joined += 1
+            elif len(xy) >= self.sp.min_points:
+                self.tracks.append(Track(xy, weight, np.zeros(len(xy)), 0, self.next_id, np.ones(len(xy), bool),
+                                         np.zeros(len(xy), np.int32)))
+                self._note_ends(ends, len(self.tracks) - 1, self.tracks[-1])
+                self.next_id += 1
+                born += 1
+        tracks = self.tracks
+        if not tracks:
+            return ({"tracks": [], "lens": np.zeros(0, np.intp), "xy": np.zeros((0, 2)), "weight": np.zeros(0),
+                     "gain": np.zeros(0), "missed": np.zeros(0, np.int32)}, np.zeros(0, bool), born, joined)
+        cat = lambda name: np.concatenate([getattr(tr, name) for tr in tracks])
+        return ({"tracks": tracks, "lens": np.array([len(tr.xy) for tr in tracks]), "xy": cat("xy"),
+                 "weight": cat("weight"), "gain": cat("gain"), "missed": cat("missed")}, cat("sup"), born, joined)
+
+    def _join_native(self, state: dict, sup: np.ndarray, stretches: list, weights: list, a: list):
+        """The same by redraw_join: the choices are made in C on the lines' end points, and each line is put
+        together once."""
+        sp, tracks, lens, xy = self.sp, list(state["tracks"]), state["lens"], state["xy"]
+        if not stretches:
+            return state, sup, 0, 0
+        first, last = np.array(a[:-1]), np.array(a[1:])
+        head, tail = xy[first[:, None] + np.arange(3)], xy[last[:, None] + np.arange(-3, 0)]
+        which, flags = native.join(head, tail, np.concatenate(stretches), np.array([len(s) for s in stretches]),
+                                   sp.near + 2 * sp.spacing, float(np.cos(np.deg2rad(sp.join_angle))), sp.min_points)
+        which, flags = which.tolist(), flags.tolist()
+        born = sum(1 for f in flags if f & 4)
+        joined = sum(1 for k, f in zip(which, flags) if k >= 0 and not f & 4)
+        if not born and not joined:
+            return state, sup, 0, 0
+        n = len(tracks)
+        front, back, base = [[] for _ in range(n + born)], [[] for _ in range(n + born)], [None] * (n + born)
+        for i, (k, f) in enumerate(zip(which, flags)):
+            if k < 0:
+                continue
+            q, qw = (stretches[i][::-1], weights[i][::-1]) if f & 1 else (stretches[i], weights[i])
+            if f & 4:
+                base[k] = (q, qw)
+                tracks.append(Track(q, qw, np.zeros(len(q)), 0, self.next_id, None, None))
+                self.next_id += 1
+            elif f & 2:
+                back[k].append((q, qw))
+            else:
+                front[k].append((q[::-1], qw[::-1]))
+        parts = {"xy": [], "weight": [], "gain": [], "missed": [], "sup": []}
+        new_lens = []
+        def add(pxy, weight, gain=None, missed=None, s=None):
+            m = len(pxy)
+            parts["xy"].append(pxy), parts["weight"].append(weight)
+            parts["gain"].append(np.zeros(m) if gain is None else gain)          # new points: no strength yet,
+            parts["missed"].append(np.zeros(m, np.int32) if missed is None else missed)
+            parts["sup"].append(np.ones(m, bool) if s is None else s)            # supported (just seen)
+            return m
+        for k in range(n + born):
+            m = sum(add(*piece) for piece in front[k][::-1])
+            if k < n:
+                i, j = a[k], a[k + 1]
+                m += add(xy[i:j], state["weight"][i:j], state["gain"][i:j], state["missed"][i:j], sup[i:j])
+            else:
+                m += add(*base[k])
+            m += sum(add(*piece) for piece in back[k])
+            new_lens.append(m)
+        out = {name: np.concatenate(v) for name, v in parts.items()}
+        return ({"tracks": tracks, "lens": np.array(new_lens), "xy": out["xy"], "weight": out["weight"],
+                 "gain": out["gain"], "missed": out["missed"]}, out["sup"], born, joined)
 
     def _support_and_fade(self, frame_gray: np.ndarray, gray: np.ndarray, detected: list[np.ndarray] | None,
                           age: int) -> list[Track]:
@@ -533,7 +686,7 @@ class Steady:
                     xy = resample(pts[a:b], sp.spacing)
                     if len(xy) >= 2:
                         stretches.append(xy)
-            fresh = [(xy, weight) for xy, (_, weight, _) in zip(stretches, measure_all(gray, stretches, sp))]
+            fresh = [(xy, weight) for xy, (_, weight, _) in zip(stretches, measure_all(gray, stretches, sp, short="native"))]
             ends = self._line_ends()
             for xy, weight in fresh:
                 if self._attach(xy, weight, ends):

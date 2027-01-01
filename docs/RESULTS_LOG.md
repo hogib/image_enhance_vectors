@@ -1337,3 +1337,33 @@ line by line as before, kept as the reference. The detector frames' second half 
     frames old.
 - **What is still over:** the frames where a result is handed over (one in ten at this setting), about 110 ms.
   That is step 4b.
+
+## 2027-01-01: gate 5, native port step 4b: the hand-over of detector lines on all lines at once and in C: a hand-over frame 116 to 52 ms live on the Pi 4
+
+On a frame where detector lines are handed over, `steady.Steady._hand_over` now works on the lines laid end to end
+(support from the detected lines, misses, fade: array operations), and three parts are C in `native/redraw.c`:
+`redraw_free_stretches` (the detected lines resampled, the stretches no tracked line covers cut out and resampled),
+`redraw_join` (which line end each new stretch joins, or a new line; each line is then put together once), and
+`redraw_measure` now also takes lines under 5 points (the new stretches that short were measured in Python, one by
+one). The two distance transforms stay OpenCV's. `_support_and_fade` (line by line) is kept as the reference.
+Resampling was not moved into the detector's process as first planned: late lines are carried by the motion
+before they are resampled, so doing it earlier would change the numbers, and in C it costs next to nothing.
+
+- **Same numbers, but for the short stretches' weights:** with the Python arithmetic the tracker's state after each
+  of 120 harbour 01 frames (detector every frame, every 5th, every 10th) is equal number for number to the state
+  recorded before 4a. With the C library, against the state recorded before this step: the same lines, the same
+  point positions and the same fades in every frame; weights differ by at most 1.5e-5 (the short stretches, now
+  measured in C, which agrees with Python to rounding). The resampling and the joins in C give the Python numbers
+  to the last bit (tested; a test holds `_hand_over` and the line-by-line path together with late lines, pieces
+  that join, and `misses` 1 and 2). No scoring rerun: nothing a score sees has moved.
+- **Time, Pi 4, 1/2 every 10, warp and measurement in C, motion at half size** (runs
+  `2027-01-01-time-redraw-pi4-handover2-t4`, `-handover2-live`, from `e823410` with the change uncommitted;
+  `-handover-*` are the same before the short stretches went to C; step 4a in brackets):
+  - serial: on a detector frame the tracker's measurement 4.6 ms (22.7 before the short stretches went to C) and
+    its rest 22.1; a frame between detector runs 32.2 ms (32.4);
+  - live, detector in its own process on 3 threads: the frame path 39.3 ms mean (46.6), 54.6 at the 95th centile
+    (112), 14 % of frames over 50 ms (22 %), 20.0 frames a second reached, results 282 ms and 6 to 7 frames old;
+  - of those, the 29 frames with a hand-over: 51.8 ms mean, 71 at most (115.7, 184); the other frames 37.9 ms
+    mean, 53 at the 95th centile, 10 % over 50 ms (unchanged: 38.9, 53, 13 %).
+- **What is still over:** one ordinary frame in ten runs past 50 ms with the detector working beside it (32 ms
+  alone), and a hand-over frame is at 52. In the hand-over the two distance transforms are about 10 ms (step 4c).
