@@ -1065,3 +1065,26 @@ The cheapest setting (1/2 every 10, 4 threads), by stage, before and after (mean
   line point (to be found from the line points themselves on the picture's own grid, which changes the output
   slightly and so needs the scorers rerun); the motion estimate; drawing the canvas segment by segment; the
   detector frame's work, which has to leave the frame's path.
+
+## 2027-01-01: gate 5, the warp from the line points themselves (`:direct`): 224 to 149 ms on the Pi 4, output not the same, not yet scored
+
+`redraw.warp_to_lines` takes the tracked lines as points and needs no canvas: a distance transform on the
+picture's own grid names the line point nearest each pixel, the four segments around that point are tried, and the
+nearest point on them is found exactly. It is an option, the last field `:direct` of the `steady` spec and
+`--direct` of `time-redraw`; the default is unchanged.
+
+- **Time, Pi 4, 4 threads, 1/2 every 10** (run `2027-01-01-time-redraw-pi4-direct-t4`, made from `b8c09f5` with
+  the change uncommitted, patch in the run folder): canvas and warp together 38 ms (were 19 + 89), a frame between
+  detector runs 97 ms (170), the mean 149 ms (224); at 1/2 every 5 the mean is 206 (286). Of the 38 the distance
+  transform is about 12 and the rest is array arithmetic on the band's pixels.
+- **The picture is not the same**, unlike the two changes of the entry above. On 120 harbour 01 frames the mean
+  absolute difference from the canvas warp is 0.12 grey levels, where the warp itself changes the picture by 0.56;
+  1.3 % of pixels differ by more than 2 levels, all along the lines; the share of pixels moved is the same (8.3 %).
+  One cause is known: the canvas holds a line to the nearest third of a pixel, so its line can sit a sixth of a
+  pixel from the tracked one (7 grey levels on a 120-level step blurred by 2.5, in the test); the direct warp uses
+  the line where it is. On a line that lies on the canvas's grid the two agree to 2 levels (tested).
+- **Not known:** whether the scores move. The seabed set (line and edge precision, width, offset) and real video
+  (width, flicker, matches) have to be rerun with `:direct` beside the default before it can replace it.
+- **What is left at the cheapest setting** (149 ms, 3 times the budget): on a frame between detector runs, warp 38,
+  motion 25, measure 12, tracker rest 12, doubles 9; a detector frame costs 622, of which the tracker's bookkeeping
+  for new lines is 265 and the network 142.

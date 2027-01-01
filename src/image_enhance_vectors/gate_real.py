@@ -12,7 +12,8 @@ On a stretch of real video every method takes the eeye-corrected frames and retu
                                           pulls by how high a step is measured under it, lines fade in and out
   (lines and steady take a last field :hysteresis, :single or :dynamic, the line finder; hysteresis if left out.
    steady takes after that :mN, steady.SteadyParams.misses: detector runs in a row that must miss a point before
-   it loses support; 1 if left out)
+   it loses support; 1 if left out; and last of all :direct, the warp from the line points themselves
+   (redraw.warp_to_lines) in place of the one from the canvas drawn on the finer grid)
 
 and is measured, per frame, by
   sharp_mean, sharp_p99   gradient magnitude of the output (mean and 99th percentile): how much sharper it is;
@@ -75,7 +76,9 @@ class Method:
                 return Method(spec, kind, tuple(float(x) for x in rest))
             if kind == "cannywarp" and len(rest) == 4:
                 return Method(spec, kind, tuple(float(x) for x in rest))
-            finder, misses = "hysteresis", 1
+            finder, misses, direct = "hysteresis", 1, False
+            if kind == "steady" and rest and rest[-1] == "direct":
+                direct, rest = True, rest[:-1]
             if kind == "steady" and rest and rest[-1][:1] == "m" and rest[-1][1:].isdigit() and int(rest[-1][1:]) >= 1:
                 misses, rest = int(rest[-1][1:]), rest[:-1]
             if kind in ("lines", "steady") and rest and rest[-1] in FINDERS:
@@ -84,7 +87,7 @@ class Method:
                 return Method(spec, kind, (rest[0], int(rest[1]), float(rest[2]), float(rest[3]), finder))
             if kind == "steady" and len(rest) == 5 and int(rest[2]) >= 1:
                 return Method(spec, kind, (rest[0], int(rest[1]), int(rest[2]), float(rest[3]), float(rest[4]),
-                                           finder, misses))
+                                           finder, misses, direct))
         except ValueError:
             pass
         raise ValueError(f"cannot read method '{spec}' (see gate_real.py for the forms)")
@@ -145,6 +148,8 @@ class Runner:
             self.info = {"lines": self.steady.stats["lines"]}
             self.canvas = self.steady.canvas(self.w, self.h)
             self.held = self.steady.canvas(self.w, self.h, 1, strength=False)
+            if a[7]:
+                return redraw.warp_to_lines(frame, *self.steady.edges(), a[3], a[4])
             return redraw.warp_to_edges(frame, self.canvas, a[3], a[4])
         p = self.probs.get(a[0], a[1], frame, self.t)
         self.p = p if self.p is None else self.ema * self.p + (1 - self.ema) * p

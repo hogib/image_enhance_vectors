@@ -647,7 +647,7 @@ def cmd_time_redraw(args: argparse.Namespace, argv: list[str]) -> int:
     params = {"images": str(args.images), "first": files[0].name, "last": files[-1].name, "frames": len(files),
               "corrected": args.corrected, "fps": args.fps, "model": args.model,
               "configs": [list(c) for c in args.configs], "sigma": args.sigma, "strength": args.strength,
-              "threads": args.threads, "warmup": args.warmup, "budget_ms": args.budget,
+              "threads": args.threads, "warmup": args.warmup, "budget_ms": args.budget, "direct": args.direct,
               "line_params": redraw.LineParams().__dict__, "cpu": _cpu_model(), "cpus": os.cpu_count(),
               "thread_env": {k: os.environ.get(k) for k in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS",
                                                               "MKL_NUM_THREADS")}}
@@ -687,7 +687,7 @@ def cmd_time_redraw(args: argparse.Namespace, argv: list[str]) -> int:
             log(f"{config}: already there")
             continue
         rows = time_redraw.time_clip(corrected, models[sc], sc, k, args.sigma, args.strength, threads=args.threads,
-                                     warmup=args.warmup)
+                                     warmup=args.warmup, direct=args.direct)
         rows = [{"config": config, **r} for r in rows]
         part = target.with_suffix(".csv.part")
         score.write_csv(part, rows)
@@ -1017,6 +1017,8 @@ def main(argv: list[str] | None = None) -> int:
     tr.add_argument("--strength", type=float, default=0.99)
     tr.add_argument("--threads", type=int, default=1, help="threads for OpenCV, the network and eeye")
     tr.add_argument("--warmup", type=int, default=10, help="frames run and not counted")
+    tr.add_argument("--direct", action="store_true", help="warp from the line points themselves "
+                    "(redraw.warp_to_lines): no canvas")
     tr.add_argument("--budget", type=float, default=50.0, help="the frame time aimed at, ms (printed only)")
     tr.add_argument("--models", type=Path, default=detect.MODELS_DIR)
     tr.add_argument("--out", type=Path, required=True, help="output folder (new or empty)")

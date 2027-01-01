@@ -365,6 +365,10 @@ class Steady:
         self.prev = frame_gray
         return self.tracks
 
+    def edges(self) -> tuple[list[np.ndarray], list[np.ndarray]]:
+        """For redraw.warp_to_lines: every tracked line's points, and each point's strength gain * weight."""
+        return [tr.xy for tr in self.tracks], [tr.gain * tr.weight for tr in self.tracks]
+
     def canvas(self, w: int, h: int, ss: int = 3, strength: bool = True) -> np.ndarray:
         """Edge points for redraw.warp_to_edges, each with its strength gain * weight; with strength=False every
         tracked point at full value, whether it pulls or not."""

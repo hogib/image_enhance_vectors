@@ -12,6 +12,7 @@ clock around each stage:
   track: rest      support, births, joins, fades
   canvas           the tracked points drawn on the warp's fine grid
   warp             the grid warp of the frame toward them
+(with direct=True there is no canvas: the warp works from the line points themselves, redraw.warp_to_lines)
 
 Times are exclusive (a stage inside another is not counted twice). The first `warmup` frames are run and not
 counted. The correction by eeye before all this is a separate program; its own time per frame is taken from the
@@ -57,7 +58,8 @@ def _instrumented(clock: _StackClock):
 
 
 def time_clip(frames: list[np.ndarray], model: Path, s: int, k: int, sigma: float = 2.0, strength: float = 0.99, *,
-              threads: int = 1, warmup: int = 10, lp: redraw.LineParams = redraw.LineParams()) -> list[dict]:
+              threads: int = 1, warmup: int = 10, lp: redraw.LineParams = redraw.LineParams(),
+              direct: bool = False) -> list[dict]:
     """Rows (frame, detector_ran, stage, ms, lines, points) for the counted frames of one clip of corrected frames."""
     cv2.setNumThreads(threads)
     net = detect.Onnx(model, s, 0.5, threads=threads)
@@ -78,10 +80,14 @@ def time_clip(frames: list[np.ndarray], model: Path, s: int, k: int, sigma: floa
                     detected = redraw.lines_from_probability(p, s, lp).lines
             with clock.stage("track: rest"):
                 st.step(gray, detected)
-            with clock.stage("canvas"):
-                canvas = st.canvas(w, h)
-            with clock.stage("warp"):
-                redraw.warp_to_edges(frame, canvas, sigma, strength)
+            if direct:
+                with clock.stage("warp"):
+                    redraw.warp_to_lines(frame, *st.edges(), sigma, strength)
+            else:
+                with clock.stage("canvas"):
+                    canvas = st.canvas(w, h)
+                with clock.stage("warp"):
+                    redraw.warp_to_edges(frame, canvas, sigma, strength)
         if t >= warmup:
             for stage in STAGES:
                 rows.append({"frame": t, "detector_ran": int(ran), "stage": stage, "ms": 1000 * clock.t.get(stage, 0.0),

@@ -155,3 +155,37 @@ def test_the_warp_done_only_near_edges_is_the_whole_picture_warp_pixel_for_pixel
                     cases += 1
                 assert canvas.any() and (whole != img).any()
     assert cases == 72
+
+
+def test_the_warp_from_line_points_steepens_a_step_and_stays_close_to_the_canvas_warp():
+    img = _step()
+    line = np.array([[40.0, y] for y in np.arange(0.0, 60.5, 2.0)])
+    full = np.ones(len(line))
+    out = redraw.warp_to_lines(img, [line], [full], sigma=2.5, strength=0.99)
+    assert _width(out) <= _width(img) - 3
+    assert np.array_equal(out[:, :30], img[:, :30]) and np.array_equal(out[:, 50:], img[:, 50:])   # beyond 3 sigma
+    assert out.min() >= img.min() and out.max() <= img.max() + 1
+    # the canvas holds a line to the nearest third of a pixel (here a sixth of a pixel off, which is 7 grey levels
+    # on this step); on a line that lies on the canvas's grid the two warps agree
+    on_grid = line + [1 / 6, 0]
+    by_canvas = redraw.warp_to_edges(img, redraw.Lines([on_grid]).canvas(80, 60), sigma=2.5, strength=0.99)
+    assert np.abs(redraw.warp_to_lines(img, [on_grid], [full], 2.5, 0.99).astype(int) - by_canvas).max() <= 2
+    assert np.array_equal(redraw.warp_to_lines(img, [line], [full], 2.5, 0.0), img)
+    assert np.array_equal(redraw.warp_to_lines(img, [line], [0 * full], 2.5, 0.99), img)
+    assert np.array_equal(redraw.warp_to_lines(img, [], [], 2.5, 0.99), img)
+    assert np.array_equal(redraw.warp_to_lines(img, [line + [200, 0]], [full], 2.5, 0.99), img)   # off the picture
+    half = redraw.warp_to_lines(img, [line], [0.5 * full], 2.5, 0.99)
+    assert _width(out) < _width(half) <= _width(img)
+
+
+def test_the_warp_from_line_points_pulls_toward_the_nearer_of_two_lines_and_where_a_line_pulls():
+    rng = np.random.default_rng(2)
+    img = cv2.GaussianBlur(rng.integers(0, 256, (60, 80, 3)).astype(np.uint8), (0, 0), 2.0)
+    a = np.array([[20.0, y] for y in np.arange(5.0, 55.5, 2.0)])
+    b = np.array([[60.0, y] for y in np.arange(5.0, 55.5, 2.0)])
+    fade = np.where(a[:, 1] < 30, 1.0, 0.0)               # the first line pulls on its upper half only
+    out = redraw.warp_to_lines(img, [a, b], [fade, np.ones(len(b))], 2.0, 0.99)
+    assert np.array_equal(out, redraw.warp_to_lines(img, [b, a], [np.ones(len(b)), fade], 2.0, 0.99))
+    changed = (out != img).any(axis=2)
+    assert changed[10:25, 15:25].any() and not changed[40:, :40].any() and changed[40:, 55:65].any()
+    assert not changed[:, 30:50].any()

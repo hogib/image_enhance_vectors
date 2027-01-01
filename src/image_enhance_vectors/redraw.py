@@ -149,6 +149,78 @@ def warp_to_edges_whole(img: np.ndarray, canvas: np.ndarray, sigma: float, stren
                      borderMode=cv2.BORDER_REPLICATE)
 
 
+def warp_to_lines(img: np.ndarray, lines: list[np.ndarray], values: list[np.ndarray], sigma: float,
+                  strength: float) -> np.ndarray:
+    """`img` warped toward polylines given as points, with no canvas drawn: what `warp_to_edges` does with
+    `steady.Steady.canvas`, from the geometry itself.
+
+    `lines`: polylines of (x, y), pixel (i, j) centred at (j + 0.5, i + 0.5); `values`: for each, the weight of
+    every point in 0..1. A segment pulls with the larger weight of its two ends, rounded to 255 levels (as it is
+    drawn on the canvas), and not at all if that is 0. For each pixel within 3 sigma, the nearest point on the
+    segments is found exactly: a distance transform on the picture's own grid names the nearest line point, and
+    the four segments around that point are tried. Differences from the canvas version: the distance and the
+    direction are to the line itself, not to the nearest of its pixels on a grid 3 times finer under a chamfer
+    distance; where two lines pass within a pixel or two of each other the one chosen may differ.
+    """
+    h, w = img.shape[:2]
+    keep = [k for k in range(len(lines)) if len(lines[k]) >= 2]
+    if not keep or strength <= 0:
+        return img.copy()
+    pts = np.concatenate([lines[k] for k in keep]).astype(np.float32)
+    val = np.round(255 * np.concatenate([values[k] for k in keep])) / 255
+    n = len(pts)
+    last = np.cumsum([len(lines[k]) for k in keep]) - 1          # each line's last point: no segment starts there
+    seg = np.maximum(val, np.concatenate([val[1:], [0.0]]))      # segment j joins points j and j + 1
+    seg[last] = 0
+    seg = seg.astype(np.float32)
+    drawn = (seg > 0) | (np.concatenate([[0.0], seg[:-1]]) > 0)
+    px, py = np.floor(pts[:, 0]).astype(int), np.floor(pts[:, 1]).astype(int)
+    drawn &= (px >= 0) & (px < w) & (py >= 0) & (py < h)
+    if not drawn.any():
+        return img.copy()
+    free = np.ones((h, w), np.uint8)
+    free[py[drawn], px[drawn]] = 0
+    rough, lab = cv2.distanceTransformWithLabels(free, cv2.DIST_L2, 3, labelType=cv2.DIST_LABEL_PIXEL)
+    point_of = np.zeros(int(lab.max()) + 1, np.int64)
+    point_of[lab[py[drawn], px[drawn]]] = np.flatnonzero(drawn)
+    # the rough distance is to a line point's pixel under a chamfer distance, and the points are about 2 pixels
+    # apart along the line: the band is taken wider here and cut to 3 sigma on the exact distance below
+    iy, ix = np.nonzero(rough <= 1.05 * 3 * sigma + 2.5)
+    near = point_of[lab[iy, ix]]
+    cx, cy = ix.astype(np.float32) + np.float32(0.5), iy.astype(np.float32) + np.float32(0.5)
+    ax, ay = pts[:, 0].copy(), pts[:, 1].copy()                  # per segment: its start, its extent, its pull
+    abx, aby = np.append(ax[1:] - ax[:-1], np.float32(0)), np.append(ay[1:] - ay[:-1], np.float32(0))
+    inv = 1 / np.maximum(abx * abx + aby * aby, np.float32(1e-12))
+    best = np.full(len(near), np.inf, np.float32)
+    bx, by, pull = np.zeros_like(cx), np.zeros_like(cx), np.zeros_like(cx)
+    for step in (-2, -1, 0, 1):
+        j = np.clip(near + step, 0, n - 1)
+        v = seg[j]
+        ux, uy, ex, ey = cx - ax[j], cy - ay[j], abx[j], aby[j]
+        t = np.clip((ux * ex + uy * ey) * inv[j], 0, 1)
+        ux -= t * ex                                             # from the nearest point of the segment to the pixel
+        uy -= t * ey
+        d2 = ux * ux + uy * uy
+        closer = (d2 < best) & (v > 0)
+        for into, value in ((best, d2), (bx, ux), (by, uy), (pull, v)):
+            np.copyto(into, value, where=closer)
+    ok = best <= np.float32(3 * sigma) ** 2
+    if not ok.any():
+        return img.copy()
+    iy, ix, bx, by, pull = (m[ok] for m in (iy, ix, bx, by, pull))
+    d = np.sqrt(best[ok])
+    shift = (displacement(d, sigma, strength) * pull / np.maximum(d, np.float32(1e-6))).astype(np.float32)
+    mx = ix.astype(np.float32) + bx * shift
+    my = iy.astype(np.float32) + by * shift
+    wide = 256
+    pad = -len(mx) % wide
+    mx, my = (np.concatenate([m, np.zeros(pad, np.float32)]).reshape(-1, wide) for m in (mx, my))
+    moved = cv2.remap(img, mx, my, cv2.INTER_CUBIC, borderMode=cv2.BORDER_REPLICATE)
+    out = img.copy()
+    out[iy, ix] = moved.reshape(-1, *img.shape[2:])[:len(iy)]
+    return out
+
+
 def mask_canvas(edge_mask: np.ndarray) -> np.ndarray:
     """The canvas of raw edge pixels at the picture's own resolution, full weight."""
     return (edge_mask > 0).astype(np.uint8) * 255
