@@ -9,6 +9,7 @@
   image-enhance-vectors time-track ...    wall time of each stage of the tracked arm over clips (timing.py)
   image-enhance-vectors gate-real ...     ways of sharpening compared on real dev video (gate_real.py)
   image-enhance-vectors score-redraw ...  the same ways against truth on synthetic seabed video (score_redraw.py)
+  image-enhance-vectors time-redraw ...   wall time of each stage of the tracked redraw on video (time_redraw.py)
 
 Every command writes into OUT.tmp, with provenance.json and a run.log to tail -f, and renames it to OUT with a DONE
 file at the end. It exits nonzero if it produced nothing.
@@ -29,7 +30,7 @@ from pathlib import Path
 
 import cv2
 
-from . import correct, detect, gate_real, redraw, refine, runinfo, score, score_redraw, score_refine, score_video, synth, synth_video, timing, track
+from . import correct, detect, gate_real, redraw, refine, runinfo, score, score_redraw, score_refine, score_video, synth, synth_video, time_redraw, timing, track
 from .frames import sha256_file
 
 
@@ -619,6 +620,99 @@ def cmd_score_redraw(args: argparse.Namespace, argv: list[str]) -> int:
     return 0
 
 
+def _scale_every(text: str) -> tuple[int, int]:
+    s, k = (int(x) for x in text.split(":"))
+    if s < 1 or k < 1:
+        raise ValueError(text)
+    return s, k
+
+
+def cmd_time_redraw(args: argparse.Namespace, argv: list[str]) -> int:
+    files = sorted(f for f in args.images.iterdir() if f.suffix.lower() in (".png", ".jpg", ".jpeg"))
+    files = files[args.start: args.start + args.frames]
+    if len(files) <= args.warmup + 1:
+        print(f"{args.images}: {len(files)} frames from {args.start}, not more than the warm-up", file=sys.stderr)
+        return 2
+    frames = [cv2.imread(str(f), cv2.IMREAD_COLOR) for f in files]
+    if any(f is None for f in frames):
+        print(f"{args.images}: a frame cannot be read", file=sys.stderr)
+        return 2
+    h, w = frames[0].shape[:2]
+    try:
+        models = {sc: detect.model_path(args.model, w, h, sc, args.models) for sc, _ in args.configs}
+    except FileNotFoundError as e:
+        print(e, file=sys.stderr)
+        return 2
+    cv2.setNumThreads(args.threads)
+    params = {"images": str(args.images), "first": files[0].name, "last": files[-1].name, "frames": len(files),
+              "corrected": args.corrected, "fps": args.fps, "model": args.model,
+              "configs": [list(c) for c in args.configs], "sigma": args.sigma, "strength": args.strength,
+              "threads": args.threads, "warmup": args.warmup, "budget_ms": args.budget,
+              "line_params": redraw.LineParams().__dict__, "cpu": _cpu_model(), "cpus": os.cpu_count(),
+              "thread_env": {k: os.environ.get(k) for k in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS",
+                                                              "MKL_NUM_THREADS")}}
+    try:
+        tmp, resumed = runinfo.start_or_resume(args.out, params)
+    except FileExistsError as e:
+        print(e, file=sys.stderr)
+        return 2
+    inputs = [{"path": str(files[0]), "sha256": sha256_file(files[0])},
+              {"path": str(files[-1]), "sha256": sha256_file(files[-1])}]
+    inputs += [{"path": str(m), "sha256": sha256_file(m)} for m in sorted(set(models.values()))]
+    if not args.corrected:
+        inputs.append({"path": str(correct.DEFAULT_EE_VIS), "sha256": sha256_file(correct.DEFAULT_EE_VIS)})
+    prov = runinfo.provenance(argv, params, inputs)
+    prov["load_average_at_start"] = list(os.getloadavg())
+    if resumed:
+        prov["resumed_from"] = json.loads((tmp / "provenance.json").read_text()).get("started")
+    runinfo.write_provenance(tmp, prov)
+    log = runinfo.Log(tmp / "run.log")
+    (tmp / "pieces").mkdir(exist_ok=True)
+    log(f"time-redraw: {len(files)} frames {w}x{h} from {args.images}, {args.threads} thread(s), configs "
+        f"{[f'1/{sc} every {k}' for sc, k in args.configs]}, into {tmp}")
+    if args.corrected:
+        corrected = frames
+    else:
+        eeye_file = tmp / "eeye.json"
+        if not eeye_file.exists():
+            eeye = time_redraw.time_eeye(frames, args.fps, args.threads)
+            eeye_file.write_text(json.dumps(eeye, indent=1) + "\n")
+        log(f"eeye: {eeye_file.read_text().strip()}")
+        corrected = correct.enhance(frames, still=False, fps=args.fps, threads=args.threads)
+    t0 = time.monotonic()
+    for i, (sc, k) in enumerate(args.configs, 1):
+        config = f"1/{sc} every {k}"
+        target = tmp / "pieces" / f"s{sc}_k{k}.csv"
+        if target.exists():
+            log(f"{config}: already there")
+            continue
+        rows = time_redraw.time_clip(corrected, models[sc], sc, k, args.sigma, args.strength, threads=args.threads,
+                                     warmup=args.warmup)
+        rows = [{"config": config, **r} for r in rows]
+        part = target.with_suffix(".csv.part")
+        score.write_csv(part, rows)
+        os.replace(part, target)
+        tot = [r for r in time_redraw.summarize(rows) if r["stage"] == "total"][0]
+        log(f"{config}: mean {tot['mean_ms']:.1f} ms per frame, detector frames {tot['detector_frames_ms']:.1f}, "
+            f"between {tot['other_frames_ms']:.1f} ({i}/{len(args.configs)}; elapsed "
+            f"{runinfo.fmt_s(time.monotonic() - t0)})")
+    rows = []
+    for sc, k in args.configs:
+        with open(tmp / "pieces" / f"s{sc}_k{k}.csv", newline="") as f:
+            rows += list(csv.DictReader(f))
+    summary = time_redraw.summarize(rows)
+    if not rows or not summary:
+        log("time-redraw: nothing produced")
+        return 1
+    score.write_csv(tmp / "summary.csv", summary)
+    text = time_redraw.markdown(summary, args.budget)
+    (tmp / "summary.md").write_text(text)
+    log("summary:\n" + text)
+    prov["n_rows"] = len(rows)
+    runinfo.finish(tmp, args.out, prov, log)
+    return 0
+
+
 def cmd_time_stages(args: argparse.Namespace, argv: list[str]) -> int:
     try:
         names = score.list_scenes(args.set)
@@ -907,8 +1001,30 @@ def main(argv: list[str] | None = None) -> int:
     sr.add_argument("--samples", action="store_true", help="also save each method's middle frame and the reference")
     sr.add_argument("--out", type=Path, required=True, help="output folder (new or empty)")
 
+    tr = sub.add_parser("time-redraw", help="wall time of each stage of the tracked redraw over a folder of video "
+                                            "frames (development footage only); a rerun with the same arguments "
+                                            "takes an unfinished run up again")
+    tr.add_argument("--images", type=Path, required=True, help="folder of frames (png or jpg), taken in name order")
+    tr.add_argument("--start", type=int, default=0, help="first frame, counted from 0 in name order")
+    tr.add_argument("--frames", type=int, default=300)
+    tr.add_argument("--corrected", action="store_true", help="the frames are eeye's output already (eeye is not run "
+                                                             "or timed)")
+    tr.add_argument("--fps", type=float, default=20.0)
+    tr.add_argument("--model", default="pidinet-tiny-l")
+    tr.add_argument("--configs", type=_scale_every, nargs="+", default=[(1, 5)], metavar="S:K",
+                    help="the network at 1/S every K frames")
+    tr.add_argument("--sigma", type=float, default=2.0)
+    tr.add_argument("--strength", type=float, default=0.99)
+    tr.add_argument("--threads", type=int, default=1, help="threads for OpenCV, the network and eeye")
+    tr.add_argument("--warmup", type=int, default=10, help="frames run and not counted")
+    tr.add_argument("--budget", type=float, default=50.0, help="the frame time aimed at, ms (printed only)")
+    tr.add_argument("--models", type=Path, default=detect.MODELS_DIR)
+    tr.add_argument("--out", type=Path, required=True, help="output folder (new or empty)")
+
     args = ap.parse_args(argv)
     full_argv = ["image-enhance-vectors", *argv]
+    if args.cmd == "time-redraw":
+        return cmd_time_redraw(args, full_argv)
     if args.cmd == "score-redraw":
         return cmd_score_redraw(args, full_argv)
     if args.cmd == "gate-real":
