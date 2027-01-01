@@ -76,6 +76,9 @@ class SteadyParams:
     ramp: int = 5            # frames for a line to fade in or out
     min_points: int = 5      # shortest line kept or born
     features: int = 300      # corners followed for the motion
+    motion_scale: int = 1    # the motion is fitted on the picture at 1 / this size (2: a quarter of the pixels;
+                             # the following window and pyramid shrink with it); the fit is carried back to full
+                             # size. On the Pi 4 the estimate takes 34 ms at 1 and 9 at 2 (2027-01-01)
 
 
 @dataclass
@@ -221,15 +224,25 @@ class Steady:
         self.remember = int(remember)
         self.tracks: list[Track] = []
         self.prev: np.ndarray | None = None
+        self._prev_small: tuple | None = None      # (a picture, the same at 1 / motion_scale)
         self.next_id = 0
         self.stats: dict = {}
 
     def _motion(self, gray: np.ndarray) -> np.ndarray | None:
         """The similarity (2x3, pixel indices) from the previous frame to this one; None if it cannot be fitted."""
-        corners = cv2.goodFeaturesToTrack(self.prev, self.sp.features, 0.01, 8)
+        s = self.sp.motion_scale
+        prev, win, levels = self.prev, 21, 3
+        if s > 1:
+            small = lambda g: cv2.resize(g, (g.shape[1] // s, g.shape[0] // s), interpolation=cv2.INTER_AREA)
+            if self._prev_small is None or self._prev_small[0] is not self.prev:
+                self._prev_small = (self.prev, small(self.prev))
+            prev, gray_full, gray = self._prev_small[1], gray, small(gray)
+            self._prev_small = (gray_full, gray)          # the next frame's previous picture, already made small
+            win, levels = 2 * int(round(21 / s)) // 2 + 1, max(3 - int(np.log2(s)), 1)
+        corners = cv2.goodFeaturesToTrack(prev, self.sp.features, 0.01, 8)
         if corners is None or len(corners) < 6:
             return None
-        moved, status, _ = cv2.calcOpticalFlowPyrLK(self.prev, gray, corners, None, winSize=(21, 21), maxLevel=3)
+        moved, status, _ = cv2.calcOpticalFlowPyrLK(prev, gray, corners, None, winSize=(win, win), maxLevel=levels)
         good = status.ravel() == 1
         if good.sum() < 6:
             return None
@@ -237,6 +250,9 @@ class Steady:
                                              ransacReprojThreshold=1.5)
         if m is not None:
             self.stats["motion"] = f"{int(inl.sum())} of {int(good.sum())} corners"
+            if s > 1:       # small index i is full index s i + (s - 1) / 2: the same motion in full-size indices
+                c = (s - 1) / 2
+                m = np.hstack([m[:, :2], (s * m[:, 2] + c - m[:, :2] @ [c, c])[:, None]])
         return m
 
     def _move(self, gray: np.ndarray) -> None:

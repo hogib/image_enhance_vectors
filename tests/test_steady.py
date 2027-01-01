@@ -291,3 +291,20 @@ def test_the_native_measurement_gives_the_python_numbers_to_rounding():
     # the offset is where the steepest slope is: two slopes equal to rounding can change places, rarely
     assert np.median(off) < 1e-5 and (off < 1e-3).mean() > 0.98
     assert max(w.max() for _, w, _ in c) > 0
+
+
+def test_the_motion_fitted_at_half_size_is_the_full_size_motion_to_a_fraction_of_a_pixel():
+    fits = {}
+    for scale in (1, 2):
+        st = steady.Steady(steady.SteadyParams(motion_scale=scale), remember=4)
+        for t in range(4):
+            st.step(_passing(t), None)
+        fits[scale] = np.array(st.motions)
+    centre = np.array([79.5, 59.5, 1.0])                 # pixel indices; the picture is 160 x 120
+    for half, full in zip(fits[2], fits[1]):             # 3 pixels to the left a frame, no turn, no zoom
+        assert np.abs(half @ centre - [76.5, 59.5]).max() < 0.15 and np.abs(half[:, :2] - np.eye(2)).max() < 0.003
+        assert np.abs(half @ centre - full @ centre).max() < 0.15
+    late = steady.Steady(steady.SteadyParams(motion_scale=2), remember=8)       # and lines are carried by it
+    for t in range(13):
+        late.step(_passing(t), [_vline(175.0 - 3 * 8)] if t == 12 else None, 4 if t == 12 else 0)
+    assert abs(float(np.median(late.tracks[0].xy[:, 0])) - (175.0 - 3 * 12)) < 1.0

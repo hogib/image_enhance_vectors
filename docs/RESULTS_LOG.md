@@ -1251,3 +1251,48 @@ across the line (bilinear, as OpenCV 5's remap: positions are not rounded to 1/3
   (300 corners, window 11, 2 levels) it is 9.2 ms and the fitted motion differs from the present one by 0.15 pixels
   at the picture's corners (median; 0.37 at the 95th centile, 0.56 at most).
 - **Left on a frame between detector runs, Pi, ms:** motion 32, tracker bookkeeping 21, warp 11, measure 4.
+
+## 2027-01-01: gate 5, the motion between frames fitted at half size (`:motion2`): a frame between detector runs 48.5 ms on the Pi 4, scores nearly unchanged
+
+`steady.SteadyParams.motion_scale` (spec field `:motionN`, `time-redraw --motion-scale N`): the corners are found
+and followed on the picture at 1/N (window and pyramid shrunk with it) and the fitted similarity is carried back
+to full-size pixel indices. The default stays 1.
+
+**Time, Pi 4, 1/2 every 10, warp and measurement in C** (runs `2027-01-01-time-redraw-pi4-motion2-t4`,
+`-motion2-live`; from `0af33e2` with the change uncommitted; full-size motion in brackets):
+
+- serial, 4 threads: motion 10.1 ms (32.2), a frame between detector runs 48.5 ms (68.9), 72.9 at the 95th
+  centile, the mean 77.4 (97.3), a detector frame 337 (353);
+- live, detector in its own process on 3 threads: the frame path 62 ms mean, 119 at the 95th centile (94, 152),
+  59 % of frames over 50 ms (all), 16.0 frames a second reached (10.5), results 275 ms and 5 to 7 frames old.
+
+**Scores** (runs `2027-01-01-seabed-redraw-motion2`, `2027-01-01-gate2-real-motion2`; udap2, IEV_NATIVE=1; the
+full-size rows repeat the entry above):
+
+| set | delay | motion | line P | line R | held P | width × | offset px | flicker × |
+|---|---|---|---|---|---|---|---|---|
+| seabed | 0 | full | 0.658 | 0.821 | 0.316 | 0.497 | 0.679 | 1.005 |
+| seabed | 0 | half | 0.658 | 0.822 | 0.335 | 0.494 | 0.673 | 1.003 |
+| seabed | 5 | full | 0.661 | 0.777 | 0.334 | 0.525 | 0.681 | 1.004 |
+| seabed | 5 | half | 0.659 | 0.777 | 0.333 | 0.520 | 0.688 | 1.003 |
+| seabed | 10 | half | 0.648 | 0.710 | 0.407 | 0.558 | 0.696 | 1.003 |
+
+| set | delay | motion | width at lines × | flicker × | matches 1 apart × | 5 apart × | 20 apart × |
+|---|---|---|---|---|---|---|---|
+| real | 0 | full | 0.848 | 1.012 | 0.980 | 0.940 | 0.898 |
+| real | 0 | half | 0.850 | 1.013 | 0.981 | 0.955 | 0.886 |
+| real | 5 | full | 0.864 | 1.011 | 0.983 | 0.933 | 0.891 |
+| real | 5 | half | 0.869 | 1.011 | 0.983 | 0.930 | 0.886 |
+| real | 10 | half | 0.886 | 1.010 | 0.985 | 0.938 | 0.886 |
+
+- **On time, half-size motion costs nothing these scores see** but matches 20 frames apart (0.886 against 0.898;
+  5 apart go the other way, 0.955 against 0.940).
+- **With late results it costs a little:** at a delay of 5 the real-video width is 0.869 against 0.864 and the
+  seabed offset 0.688 against 0.681; at 10 (against the Python-warp run of the delay entry, full-size motion:
+  P 0.660, R 0.722, real width 0.881) line precision is 0.648, recall 0.710, real width 0.886. Lines carried over
+  more frames gather more of the motion's error.
+- **Matches 20 apart are 0.886 in every half-size row**, 0.5 to 1.2 points under the full-size rows. No error
+  bar; to watch on the held-out run.
+- **Where the 20 frames a second stand on the Pi 4:** a frame between detector runs fits the budget alone (48.5
+  ms) and not with the detector working beside it (62 ms mean); the frames where a result is handed over take
+  about 120 ms. Left on the frame path, ms: tracker bookkeeping 23, warp 11, motion 10, measure 4.
