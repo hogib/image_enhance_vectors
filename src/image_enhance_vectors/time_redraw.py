@@ -43,7 +43,7 @@ import cv2
 import numpy as np
 
 from . import correct, detect, redraw, steady, vectorize
-from .frames import to_yuv422
+from .frames import from_yuv422, to_yuv422
 from .timing import _StackClock
 
 STAGES = ["gray", "detector", "lines: ridge", "lines: trace", "lines: fit", "lines: link", "lines: rest",
@@ -126,14 +126,23 @@ def _detector(conn, model: str, s: int, threads: int, lp: redraw.LineParams, cor
 
 def time_live(frames: list[np.ndarray], model: Path, s: int, k: int, sigma: float = 2.0, strength: float = 0.99, *,
               fps: float = 20.0, threads: int = 1, detector_threads: int = 3, warmup: int = 10, remember: int = 64,
-              motion_scale: int = 2, nearness: str = "map", pin: tuple | None = None,
+              motion_scale: int = 2, nearness: str = "map", pin: tuple | None = None, whole: bool = False,
               lp: redraw.LineParams = redraw.LineParams()) -> list[dict]:
     """Rows, one per counted frame: ms (the frame's own path), behind_ms (how late the frame was started against
     its time at `fps`), handed (a detector result was handed over at this frame), age (its age in frames),
     detector_ms (what the detector's process took for it), turnaround_ms (from sending the frame to having the
     result in the tracker), lines, points.
     `pin`: (cores of the frame path, cores of the detector's process), each a tuple of core numbers; None: the
-    system places both."""
+    system places both.
+    `whole`: `frames` are raw (uncorrected) BGR frames, and the frame's own path is the whole pipeline on a frame
+    held as eeye holds it (planar YUV 4:2:2; made from `frames` beforehand, untimed): the eeye correction in this
+    process on one thread, YUV to BGR, the tracker and the redraw, BGR back to YUV. The rows then also carry
+    eeye_ms, to_bgr_ms and to_yuv_ms, parts of ms. The corrected frames are those of correct.enhance."""
+    corrector = None
+    if whole:
+        h, w = frames[0].shape[:2]
+        raw = [np.frombuffer(to_yuv422(f), np.uint8) for f in frames]
+        corrector = correct.Corrector(w, h, fps, threads=1)
     before = os.sched_getaffinity(0) if pin else None
     if pin:
         os.sched_setaffinity(0, set(pin[0]))
@@ -156,6 +165,12 @@ def time_live(frames: list[np.ndarray], model: Path, s: int, k: int, sigma: floa
             if wait > 0:
                 time.sleep(wait)
             t0 = time.perf_counter()
+            parts = {}
+            if whole:
+                fixed = corrector.correct(raw[t])
+                ta = time.perf_counter()
+                frame = from_yuv422(fixed, w, h)
+                parts = {"eeye_ms": 1000 * (ta - t0), "to_bgr_ms": 1000 * (time.perf_counter() - ta)}
             gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
             detected, age, detector_ms, turnaround = None, 0, 0.0, 0.0
             if busy and conn.poll():
@@ -167,12 +182,17 @@ def time_live(frames: list[np.ndarray], model: Path, s: int, k: int, sigma: floa
             if not busy and t - last_start >= k:
                 busy, last_start, sent_at = True, t, time.perf_counter()
                 conn.send((t, frame))
-            redraw.warp_to_lines(frame, *st.edges(), sigma, strength)
+            redrawn = redraw.warp_to_lines(frame, *st.edges(), sigma, strength)
+            if whole:
+                tb = time.perf_counter()
+                to_yuv422(redrawn)
+                parts["to_yuv_ms"] = 1000 * (time.perf_counter() - tb)
             t1 = time.perf_counter()
             if t >= warmup:
                 rows.append({"frame": t, "ms": 1000 * (t1 - t0), "behind_ms": 1000 * max(t0 - due, 0.0),
                              "handed": int(detected is not None), "age": age, "detector_ms": detector_ms,
-                             "turnaround_ms": turnaround, "lines": st.stats["lines"], "points": st.stats["points"]})
+                             "turnaround_ms": turnaround, "lines": st.stats["lines"], "points": st.stats["points"],
+                             **parts})
         conn.send(None)
         worker.join(timeout=30)
     finally:
@@ -180,6 +200,8 @@ def time_live(frames: list[np.ndarray], model: Path, s: int, k: int, sigma: floa
             worker.terminate()
         if before is not None:
             os.sched_setaffinity(0, before)
+        if corrector is not None:
+            corrector.close()
     return rows
 
 
@@ -202,6 +224,9 @@ def summarize_live(rows: list[dict], fps: float, budget_ms: float) -> list[dict]
                     "turnaround_ms_p95": float(np.percentile(col("turnaround_ms"), 95)),
                     "lines": float(np.mean([int(r["lines"]) for r in rs])),
                     "points": float(np.mean([int(r["points"]) for r in rs]))})
+        for key in ("eeye_ms", "to_bgr_ms", "to_yuv_ms"):            # the whole pipeline: its added parts
+            if key in rs[0] and rs[0][key] not in ("", None):
+                out[-1][key + "_mean"] = float(np.mean([float(r[key]) for r in rs]))
     return out
 
 
@@ -215,6 +240,11 @@ def markdown_live(summary: list[dict], fps: float, budget_ms: float) -> str:
                      f"{r['frames_per_second']:.1f} | {r['results_per_second']:.2f} | {r['age_mean']:.1f}, "
                      f"{r['age_max']:.0f} | {r['detector_ms_mean']:.0f} | {r['turnaround_ms_mean']:.0f}, "
                      f"{r['turnaround_ms_p95']:.0f} | {r['lines']:.0f} | {r['points']:.0f} |")
+    for r in summary:
+        if "eeye_ms_mean" in r:
+            lines += ["", f"{r['config']}: the frame path is the whole pipeline on a frame in eeye's format; of its "
+                      f"{r['frame_ms_mean']:.1f} ms the eeye correction is {r['eeye_ms_mean']:.1f}, YUV to BGR "
+                      f"{r['to_bgr_ms_mean']:.1f}, BGR to YUV {r['to_yuv_ms_mean']:.1f}."]
     return "\n".join(lines) + "\n"
 
 

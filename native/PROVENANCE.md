@@ -32,6 +32,14 @@ electric-eye's `bench/ee_run.c`.
 | `ee_vis.c` | 5f6af1a0355167ff2d9d58ee24308ba83c38f5b6ba2e9fedba6d2dc6f500af17 |
 | `Makefile` | 8a220553d6e9f650a2500aca85a13c14a148d7ec2fb059a814e155119970399a |
 
+The `Makefile` has since been changed here (the hash above is the copy's): the rules for `libredraw.so`
+(2027-01-01) and `libeeye.so` (2027-01-01) were added; the rule for `ee_vis` is as copied.
+
+## `eeye_lib.c`, `redraw.c`: written here
+
+`eeye_lib.c` (2027-01-01) wraps the vendored correction for one frame a call: the same two calls, in the same
+order, that `ee_vis.c` times. `redraw.c` is this repository's own frame path.
+
 ## Python side
 
 `src/image_enhance_vectors/frames.py` (the YUV 4:2:2 conversions) and `src/image_enhance_vectors/correct.py`

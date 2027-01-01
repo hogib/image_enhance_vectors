@@ -649,7 +649,7 @@ def cmd_time_redraw(args: argparse.Namespace, argv: list[str]) -> int:
               "configs": [list(c) for c in args.configs], "sigma": args.sigma, "strength": args.strength,
               "threads": args.threads, "warmup": args.warmup, "budget_ms": args.budget, "direct": not args.canvas,
               "live": args.live, "detector_threads": args.detector_threads, "motion_scale": args.motion_scale, "nearness": args.nearness,
-              "pin": args.pin,
+              "pin": args.pin, "whole": args.whole,
               "line_params": redraw.LineParams().__dict__, "cpu": _cpu_model(), "cpus": os.cpu_count(),
               "thread_env": {k: os.environ.get(k) for k in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS",
                                                               "MKL_NUM_THREADS")}}
@@ -672,6 +672,9 @@ def cmd_time_redraw(args: argparse.Namespace, argv: list[str]) -> int:
     (tmp / "pieces").mkdir(exist_ok=True)
     log(f"time-redraw: {len(files)} frames {w}x{h} from {args.images}, {args.threads} thread(s), configs "
         f"{[f'1/{sc} every {k}' for sc, k in args.configs]}, into {tmp}")
+    if args.whole and (args.corrected or not args.live):
+        print("--whole needs --live and raw frames (no --corrected)", file=sys.stderr)
+        return 2
     if args.corrected:
         corrected = frames
     else:
@@ -688,10 +691,10 @@ def cmd_time_redraw(args: argparse.Namespace, argv: list[str]) -> int:
             config = f"1/{sc}, started again after {k} frames or more"
             target = tmp / "pieces" / f"live_s{sc}_k{k}.csv"
             if not target.exists():
-                piece = time_redraw.time_live(corrected, models[sc], sc, k, args.sigma, args.strength, fps=args.fps,
+                piece = time_redraw.time_live(frames if args.whole else corrected, models[sc], sc, k, args.sigma, args.strength, fps=args.fps,
                                               threads=args.threads, detector_threads=args.detector_threads,
                                               motion_scale=args.motion_scale, nearness=args.nearness,
-                                              pin=args.pin, warmup=args.warmup)
+                                              pin=args.pin, whole=args.whole, warmup=args.warmup)
                 part = target.with_suffix(".csv.part")
                 score.write_csv(part, [{"config": config, **r} for r in piece])
                 os.replace(part, target)
@@ -1059,6 +1062,8 @@ def main(argv: list[str] | None = None) -> int:
     tr.add_argument("--pin", type=lambda t: tuple(tuple(int(c) for c in part.split(",")) for part in t.split(":")),
                     default=None, metavar="FRAME:DETECTOR", help="--live: the cores the frame path and the "
                     "detector's process may run on, e.g. 3:0,1,2 (left out: the system places both)")
+    tr.add_argument("--whole", action="store_true", help="--live: the frame path is the whole pipeline on a raw "
+                    "frame in eeye's format: correction, YUV to BGR, tracker and redraw, BGR to YUV")
     tr.add_argument("--nearness", choices=("map", "geometry"), default="map", help="how near a line is decided "
                     "where detector lines are handed over (steady.SteadyParams.nearness)")
     tr.add_argument("--models", type=Path, default=detect.MODELS_DIR)

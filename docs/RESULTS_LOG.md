@@ -1450,3 +1450,29 @@ frames due at 20 a second and all runs reach 20.0):
 - **What sets the share over 50 ms with the distance maps is the hand-over frame itself** (52 to 54 ms, one in
   ten): 12 to 17 % whatever the threads. With nearness by geometry the hand-over frame is 40 ms and the share is
   10, 8, 6 % for 3, 2, 1 threads, the 99th centile 57 to 63 ms.
+
+## 2027-01-01: gate 5, the whole pipeline in the frame path on the Pi 4: 58 to 60 ms a frame, 16 to 17 frames a second; the correction is 3.7 ms, the colour conversions 16
+
+Until now the live timing started from frames already corrected and held as BGR. `time-redraw --live --whole`
+starts from the raw frame as eeye holds it (planar YUV 4:2:2) and ends with the redrawn frame in the same format:
+eeye correction (in this process, one thread: `correct.Corrector`, `native/eeye_lib.c`, the two calls `ee_vis`
+times; its frames are the runner's byte for byte, tested), YUV to BGR (`frames.from_yuv422`), tracker and redraw
+as before, BGR to YUV (`frames.to_yuv422`). Camera capture and display are not in it.
+
+Pi 4, harbour 01 from 1000, 1/2 every 10, 290 frames, frames due at 20 a second (runs
+`2027-01-01-time-redraw-pi4-whole-a`, `-whole-b`, `-whole-geo-d2`; from `e055bc0` with the change uncommitted):
+
+| nearness | detector threads | frame path ms: mean | 95th | over 50 ms | frames a second reached | eeye | YUV to BGR | BGR to YUV | the rest |
+|---|---|---|---|---|---|---|---|---|---|
+| map | 3 | 60.3, 57.9 | 81.2, 71.3 | 79 %, 82 % | 16.4, 17.1 | 3.7, 3.6 | 6.8, 7.2 | 9.1, 9.0 | 40.8, 40.0 |
+| geometry | 2 | 58.6 | 78.5 | 73 % | 16.9 | 3.7 | 6.7 | 8.2 | 38.0 |
+
+- **The 20 frames a second of the entries above do not hold for the whole pipeline as it is written:** about 17.
+- **The correction is not the cause** (3.7 ms in the frame path; 3.1 alone). The two colour conversions are
+  16 ms: they are numpy code written for reading and writing files, and the tracker and warp work on BGR only
+  because the scorers do.
+- **The rest is what was measured before** (38 to 41 ms against 37 to 39.5).
+- What would take the conversions out of the frame path: the tracker reading the corrected luma plane directly,
+  the warp applied to the planes, and the BGR picture for the network made in the detector's process. That
+  changes the numbers a little (the luma plane is not OpenCV's grey of the BGR picture to the last level; chroma
+  is half width) and so needs scoring. Not built.

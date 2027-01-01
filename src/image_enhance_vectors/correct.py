@@ -7,6 +7,7 @@ cutting it from the output.
 """
 from __future__ import annotations
 
+import ctypes
 import json
 import os
 import subprocess
@@ -20,6 +21,50 @@ from .frames import from_yuv422, to_yuv422
 
 REPO = Path(__file__).resolve().parents[2]
 DEFAULT_EE_VIS = REPO / "native" / "build" / "ee_vis"
+LIBEEYE = REPO / "native" / "build" / "libeeye.so"
+
+
+class Corrector:
+    """The correction one frame at a time, in this process (native/eeye_lib.c): the frames `enhance(still=False)`
+    gives, byte for byte, when called on the same frames in order. A frame is eeye's own format, planar full-range
+    YUV 4:2:2 as uint8 (`frames.to_yuv422`), in and out."""
+
+    def __init__(self, w: int, h: int, fps: float = 30, threads: int = 1):
+        if w % 2:
+            raise ValueError("width must be even for 4:2:2")
+        if not LIBEEYE.exists():
+            raise FileNotFoundError(f"{LIBEEYE} is not built: make -C native")
+        self.lib = ctypes.CDLL(str(LIBEEYE))
+        self.lib.eeye_create.restype = ctypes.c_void_p
+        self.lib.eeye_destroy.argtypes = [ctypes.c_void_p]
+        buf = np.ctypeslib.ndpointer(np.uint8, flags="C_CONTIGUOUS")
+        self.lib.eeye_correct.argtypes = [ctypes.c_void_p, buf, buf, ctypes.c_uint32, ctypes.c_uint32,
+                                          ctypes.c_uint64, ctypes.c_int]
+        self.lib.eeye_correct.restype = ctypes.c_int
+        self.w, self.h, self.threads = w, h, threads
+        self.period_ns = int(1e9 / fps)              # ee_vis.c: capture time starts at 1 s and advances a period
+        self.capture_ns = 1_000_000_000
+        self.state = self.lib.eeye_create()
+        if not self.state:
+            raise MemoryError("eeye_create")
+
+    def correct(self, yuv: np.ndarray) -> np.ndarray:
+        if yuv.shape != (self.w * self.h * 2,) or yuv.dtype != np.uint8:
+            raise ValueError(f"a frame is {self.w * self.h * 2} bytes of uint8")
+        out = np.empty_like(yuv)
+        if not self.lib.eeye_correct(self.state, np.ascontiguousarray(yuv), out, self.w, self.h, self.capture_ns,
+                                     self.threads):
+            raise MemoryError("eeye_correct")
+        self.capture_ns += self.period_ns
+        return out
+
+    def close(self) -> None:
+        if self.state:
+            self.lib.eeye_destroy(self.state)
+            self.state = None
+
+    def __del__(self):
+        self.close()
 
 
 def run_ee_vis(ee_vis: Path, yuv: Path, size: tuple[int, int], out_yuv: Path, *, still: bool, frames: int,

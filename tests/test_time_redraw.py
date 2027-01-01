@@ -87,3 +87,22 @@ def test_live_with_cores_pinned_runs_and_leaves_this_process_where_it_was(tmp_pa
     rows = time_redraw.time_live(_frames(12), model, 1, 1, fps=50.0, detector_threads=1, warmup=2,
                                  pin=((core,), tuple(sorted(before))))
     assert len(rows) == 10 and os.sched_getaffinity(0) == before
+
+
+def test_the_correction_a_frame_at_a_time_gives_the_runners_frames_and_the_whole_pipeline_is_timed(tmp_path):
+    from image_enhance_vectors import correct
+    from image_enhance_vectors.frames import from_yuv422, to_yuv422
+    frames = _frames(12)
+    h, w = frames[0].shape[:2]
+    ref = correct.enhance(frames, still=False, fps=20)
+    one = correct.Corrector(w, h, 20)
+    for f, r in zip(frames, ref):
+        assert np.array_equal(from_yuv422(one.correct(np.frombuffer(to_yuv422(f), np.uint8)), w, h), r)
+    one.close()
+    model = export(tmp_path, "toy", 160, 120)
+    rows = time_redraw.time_live(frames, model, 1, 1, fps=50.0, detector_threads=1, warmup=2, whole=True)
+    assert len(rows) == 10
+    assert all(r["eeye_ms"] > 0 and r["to_bgr_ms"] > 0 and r["to_yuv_ms"] > 0 for r in rows)
+    assert all(r["ms"] > r["eeye_ms"] + r["to_bgr_ms"] + r["to_yuv_ms"] for r in rows)
+    summary = time_redraw.summarize_live([{"config": "c", **r} for r in rows], 50.0, 50.0)
+    assert summary[0]["eeye_ms_mean"] > 0 and "whole pipeline" in time_redraw.markdown_live(summary, 50.0, 50.0)
