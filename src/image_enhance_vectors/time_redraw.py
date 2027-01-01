@@ -34,6 +34,7 @@ from __future__ import annotations
 
 import multiprocessing
 import tempfile
+import os
 import time
 from contextlib import contextmanager
 from pathlib import Path
@@ -69,7 +70,7 @@ def _instrumented(clock: _StackClock):
 
 def time_clip(frames: list[np.ndarray], model: Path, s: int, k: int, sigma: float = 2.0, strength: float = 0.99, *,
               threads: int = 1, warmup: int = 10, lp: redraw.LineParams = redraw.LineParams(),
-              direct: bool = True, motion_scale: int = 1, nearness: str = "map") -> list[dict]:
+              direct: bool = True, motion_scale: int = 2, nearness: str = "map") -> list[dict]:
     """Rows (frame, detector_ran, stage, ms, lines, points) for the counted frames of one clip of corrected frames."""
     cv2.setNumThreads(threads)
     net = detect.Onnx(model, s, 0.5, threads=threads)
@@ -105,8 +106,11 @@ def time_clip(frames: list[np.ndarray], model: Path, s: int, k: int, sigma: floa
     return rows
 
 
-def _detector(conn, model: str, s: int, threads: int, lp: redraw.LineParams) -> None:
-    """The detector's process: for each (frame number, frame) received, the lines fitted to it and the time taken."""
+def _detector(conn, model: str, s: int, threads: int, lp: redraw.LineParams, cores: tuple = ()) -> None:
+    """The detector's process: for each (frame number, frame) received, the lines fitted to it and the time taken.
+    `cores`: the processor cores it may run on (empty: any), set before its threads are made."""
+    if cores:
+        os.sched_setaffinity(0, set(cores))
     cv2.setNumThreads(threads)
     net = detect.Onnx(Path(model), s, 0.5, threads=threads)
     conn.send("ready")
@@ -122,16 +126,22 @@ def _detector(conn, model: str, s: int, threads: int, lp: redraw.LineParams) -> 
 
 def time_live(frames: list[np.ndarray], model: Path, s: int, k: int, sigma: float = 2.0, strength: float = 0.99, *,
               fps: float = 20.0, threads: int = 1, detector_threads: int = 3, warmup: int = 10, remember: int = 64,
-              motion_scale: int = 1, nearness: str = "map",
+              motion_scale: int = 2, nearness: str = "map", pin: tuple | None = None,
               lp: redraw.LineParams = redraw.LineParams()) -> list[dict]:
     """Rows, one per counted frame: ms (the frame's own path), behind_ms (how late the frame was started against
     its time at `fps`), handed (a detector result was handed over at this frame), age (its age in frames),
     detector_ms (what the detector's process took for it), turnaround_ms (from sending the frame to having the
-    result in the tracker), lines, points."""
+    result in the tracker), lines, points.
+    `pin`: (cores of the frame path, cores of the detector's process), each a tuple of core numbers; None: the
+    system places both."""
+    before = os.sched_getaffinity(0) if pin else None
+    if pin:
+        os.sched_setaffinity(0, set(pin[0]))
     cv2.setNumThreads(threads)
     ctx = multiprocessing.get_context("spawn")
     conn, far = ctx.Pipe()
-    worker = ctx.Process(target=_detector, args=(far, str(model), s, detector_threads, lp), daemon=True)
+    worker = ctx.Process(target=_detector, args=(far, str(model), s, detector_threads, lp, tuple(pin[1]) if pin else ()),
+                         daemon=True)
     worker.start()
     rows: list[dict] = []
     try:
@@ -168,6 +178,8 @@ def time_live(frames: list[np.ndarray], model: Path, s: int, k: int, sigma: floa
     finally:
         if worker.is_alive():
             worker.terminate()
+        if before is not None:
+            os.sched_setaffinity(0, before)
     return rows
 
 

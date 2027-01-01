@@ -77,3 +77,13 @@ def test_the_live_command_writes_its_summary(tmp_path):
                      "--models", str(models), "--configs", "1:2", "--warmup", "3", "--live", "--detector-threads", "1",
                      "--fps", "50", "--out", str(out)]) == 0
     assert (out / "DONE").exists() and "started again after 2 frames" in (out / "summary.md").read_text()
+
+
+def test_live_with_cores_pinned_runs_and_leaves_this_process_where_it_was(tmp_path):
+    import os
+    model = export(tmp_path, "toy", 160, 120)
+    before = os.sched_getaffinity(0)
+    core = min(before)
+    rows = time_redraw.time_live(_frames(12), model, 1, 1, fps=50.0, detector_threads=1, warmup=2,
+                                 pin=((core,), tuple(sorted(before))))
+    assert len(rows) == 10 and os.sched_getaffinity(0) == before

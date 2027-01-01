@@ -1412,3 +1412,41 @@ with OpenCV's 3 x 3 approximation, the geometry is exact.
   that column moves by 0.02 on nothing; the 0.886 "in every half-size row" of the earlier entry was not a finding.
   Matches 5 apart (0.955 against 0.936 here) are likely no steadier.
 - **Not made the default.** It takes 12 ms off one frame in ten and does not change the frames a second reached.
+
+## 2027-01-01: gate 5, half-size motion is the default; on the Pi 4 giving the frame path its own core changes nothing: the slow frames are the ones during the network's run
+
+**Default changed:** `steady.SteadyParams.motion_scale` is 2 (was 1), a steady spec without `:motionN` means 2
+(`:motion1` is full size), `time-redraw --motion-scale` defaults to 2. Every run up to and including
+`2027-01-01-gate2-real-geo` and `2027-01-01-time-redraw-pi4-geo-*` was made with 1 unless its spec or command
+said otherwise. Scored in the entries above (half against full: the same on time, a little wider with late results).
+
+**Pinning** (`time-redraw --live --pin FRAME:DETECTOR`, cores by `os.sched_setaffinity`; runs
+`2027-01-01-time-redraw-pi4-pin-*`, script `runs/2027-01-01-pin-pi4.sh`; Pi 4, 1/2 every 10, 290 frames each,
+frames due at 20 a second and all runs reach 20.0):
+
+| frame path on | detector on | its threads | nearness | frame path ms: mean | 95th | 99th | over 50 ms | a hand-over frame | result age, frames |
+|---|---|---|---|---|---|---|---|---|---|
+| any | any | 3 | map | 42.7, 39.5 | 58.3, 55.1 | 69, 66 | 27 %, 16 % | 56, 53 | 6.1 |
+| core 3 | 0, 1, 2 | 3 | map | 39.2, 39.5 | 55.2, 55.5 | 67, 67 | 13 %, 17 % | 52, 54 | 6.0 |
+| core 0 | 1, 2, 3 | 3 | map | 39.3, 39.6 | 54.8, 55.7 | 67, 67 | 16 %, 16 % | 52, 52 | 6.0 |
+| core 3 | 0, 1, 2 | 2 | map | 38.5, 38.5 | 54.6, 54.8 | 62, 64 | 13 %, 13 % | 53, 53 | 6.2 |
+| core 3 | 0, 1, 2 | 1 | map | 37.3 | 54.4 | 66 | 12 % | 54 | 8.7 |
+| any | any | 2 | map | 38.9 | 55.9 | 67 | 15 % | 54 | 6.3 |
+| any | any | 1 | map | 37.3 | 54.4 | 67 | 13 % | 54 | 8.6 |
+| any | any | 3 | geometry | 38.2 | 54.2 | 63 | 10 % | 40 | 6.0 |
+| any | any | 2 | geometry | 37.1 | 54.1 | 58 | 8 % | 40 | 6.2 |
+| any | any | 1 | geometry | 35.7 | 51.0 | 57 | 6 % | 39 | 8.2 |
+
+(Two numbers: the two runs of that setting. The first unpinned run, 42.7 ms, was the first run after the build.)
+
+- **Pinning does nothing**, on core 3 or core 0: the frame path is not waiting for a core.
+- **Where the slow frames are**, by position after a hand-over (3 detector threads, ms): 52 at the hand-over, 35,
+  34, 35, 36, then 47, 46, 42, then 32, 29. The detector is started 4 frames after a hand-over; the three frames
+  at 42 to 47 ms are the ones during which the network itself runs (140 ms on 3 threads), and the two after, while
+  the lines are traced and fitted on one thread, are the fastest of all. So it is the network's run that slows
+  the frame path by about 12 ms, on a core of its own or not: the memory they share, not the cores.
+- **Fewer detector threads spread that out** (2 threads: 39, 42, 40, 35; 1 thread: no frame above 39 between
+  hand-overs) at the price of older results (8.2 to 8.7 frames with 1 thread against 6).
+- **What sets the share over 50 ms with the distance maps is the hand-over frame itself** (52 to 54 ms, one in
+  ten): 12 to 17 % whatever the threads. With nearness by geometry the hand-over frame is 40 ms and the share is
+  10, 8, 6 % for 3, 2, 1 threads, the 99th centile 57 to 63 ms.

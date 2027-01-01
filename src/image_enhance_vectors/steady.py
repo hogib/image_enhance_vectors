@@ -80,7 +80,7 @@ class SteadyParams:
                              # "map", the distance from each pixel to the nearest pixel a line is drawn on (two
                              # distance transforms over the picture); "geometry", the distance from the point to
                              # the lines' segments (no picture-sized work; not the same numbers at the threshold)
-    motion_scale: int = 1    # the motion is fitted on the picture at 1 / this size (2: a quarter of the pixels;
+    motion_scale: int = 2    # the motion is fitted on the picture at 1 / this size (2: a quarter of the pixels;
                              # the following window and pyramid shrink with it); the fit is carried back to full
                              # size. On the Pi 4 the estimate takes 34 ms at 1 and 9 at 2 (2027-01-01)
 
